@@ -12,7 +12,10 @@
     <div v-if="err" class="card muted">{{ err }}</div>
     <div v-else class="grid cols-2">
       <div class="card">
-        <div>数据库中对局数：<strong>{{ overview.total_battles_in_db ?? '—' }}</strong></div>
+        <div>永久入库对局数：<strong>{{ overview.total_battles_in_db ?? '—' }}</strong></div>
+        <div class="muted">
+          会话缓存（临时查看，关闭后端会清空）：{{ overview.ephemeral_cached_battles ?? 0 }} 局
+        </div>
         <div class="muted">开黑对局数（去重，当前口径）：{{ overview.bound_party_battles ?? 0 }}</div>
         <div>整体胜率：<strong>{{ overview.overall_win_rate ?? 0 }}%</strong></div>
         <div class="muted">口径：{{ overview.mode_label || mode }}</div>

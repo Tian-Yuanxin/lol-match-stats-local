@@ -19,6 +19,12 @@ export async function getMetaGameModes() {
   return data
 }
 
+/** 腾讯大区 TENCENT_* 列表（含中文名），用于手动添加其它大区玩家 */
+export async function getTencentServers() {
+  const { data } = await http.get('/meta/tencent-servers')
+  return data
+}
+
 export async function getOverview(params = {}) {
   const { data } = await http.get('/overview', { params })
   return data
@@ -36,6 +42,23 @@ export async function createUser(body) {
 
 export async function sync(body) {
   const { data } = await http.post('/sync', body || {})
+  return data
+}
+
+/** 按 LCU gameId 会话缓存一局（关闭后端或手动清空后删除，不计入统计） */
+export async function cacheImportGame(gameId) {
+  const { data } = await http.post('/cache/game', { game_id: gameId })
+  return data
+}
+
+export async function clearCacheBattles() {
+  const { data } = await http.delete('/cache/games')
+  return data
+}
+
+/** 与 sync 相同参数；拉取已绑定玩家战绩但全部写入会话缓存（不计统计，关后端清空） */
+export async function cacheSync(body) {
+  const { data } = await http.post('/cache/sync', body || {})
   return data
 }
 
@@ -91,6 +114,20 @@ export async function userHeroes(query, minGames, extra = {}) {
   return data
 }
 
+/** 已绑定玩家池中出现过的英雄列表（含出场次数），随 mode 过滤玩法 */
+export async function championsPlayed(extra = {}) {
+  const { data } = await http.get('/meta/champions-played', { params: extra })
+  return data
+}
+
+/** 指定 champion_id：各绑定玩家在该英雄上的汇总 */
+export async function heroesByChampion(championId, extra = {}) {
+  const { data } = await http.get('/heroes/by-champion', {
+    params: { champion_id: championId, ...extra }
+  })
+  return data
+}
+
 export async function partyStats(minGames, extra = {}) {
   const { data } = await http.get('/party-stats', { params: { min_games: minGames, ...extra } })
   return data
@@ -106,5 +143,19 @@ export async function duoStats(userA, userB, extra = {}) {
 
 export async function battles(page, limit) {
   const { data } = await http.get('/battles', { params: { page, limit } })
+  return data
+}
+
+/** 卡片化战绩列表：每局含 battle + participants + focus_participant */
+export async function battlesRich(page, limit, focusUserId) {
+  const params = { page, limit }
+  if (focusUserId != null && focusUserId !== '') params.focus_user_id = focusUserId
+  const { data } = await http.get('/battles/rich', { params })
+  return data
+}
+
+/** 单局详情（与 rich 列表展开一致） */
+export async function gameDetails(gameId) {
+  const { data } = await http.get(`/games/${gameId}/details`)
   return data
 }

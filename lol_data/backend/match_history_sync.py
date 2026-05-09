@@ -3,18 +3,23 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 from champions import champion_name, load_or_fetch_champion_map, load_or_fetch_icon_key_map
 from config import database_abs_path, load_settings
 from db import (
+    ensure_battle_ephemeral_schema,
     get_all_puuids,
     get_conn,
+    get_user_sgp_server_id,
     insert_battle_details_batch,
     insert_battle_ignore,
     insert_user,
     list_users,
+    promote_battle_persistent,
 )
 from lcu_client import LcuClient
 from sgp_client import SgpClient
@@ -124,6 +129,12 @@ def game_to_detail_rows(
         pl = identities.get(pid) or {}
         puuid = pl.get("puuid") or ""
         st = p.get("stats") or {}
+        # 与客户端一致：法术 ID 在 participant 上，一并写入 stats_json 供前端展示
+        merged_stats = dict(st)
+        if p.get("spell1Id") is not None:
+            merged_stats["spell1Id"] = int(p.get("spell1Id") or 0)
+        if p.get("spell2Id") is not None:
+            merged_stats["spell2Id"] = int(p.get("spell2Id") or 0)
         kills = int(st.get("kills") or 0)
         assists = int(st.get("assists") or 0)
         tk = max(team_kills.get(tid, 0), 1)
@@ -154,6 +165,7 @@ def game_to_detail_rows(
                 "team_kills": team_kills.get(tid, 0),
                 "kill_participation": round(kp, 4),
                 "is_mvp_approx": 1 if pid in mvp_ids else 0,
+                "stats_json": json.dumps(merged_stats, ensure_ascii=False, separators=(",", ":"), default=str),
             }
         )
     return rows
@@ -226,8 +238,13 @@ def _ingest_one_game_lcu(
     party_only: bool,
     party_min: int,
     errors: list[str],
+    *,
+    cache_sync: bool = False,
 ) -> tuple[int, int, int, int]:
-    """处理单场入库。返回 (imported, merged, skipped_party, skipped_dup)，各项为 0 或 1。"""
+    """处理单场入库。返回 (imported, merged, skipped_party, skipped_dup)，各项为 0 或 1。
+    cache_sync=False：永久入库（新局 ephemeral=0，必要时 promote）。
+    cache_sync=True：会话缓存（新局 ephemeral=1，绝不 promote；关闭后端会删）。
+    """
     row_battle = conn.execute(
         "SELECT id FROM battle WHERE game_id = ?", (gid,)
     ).fetchone()
@@ -239,6 +256,8 @@ def _ingest_one_game_lcu(
             (bid, target_puuid),
         ).fetchone()
         if has_me:
+            if not cache_sync:
+                promote_battle_persistent(conn, gid)
             return (0, 0, 0, 1)
         try:
             full = client.get_game(gid)
@@ -247,6 +266,8 @@ def _ingest_one_game_lcu(
             return (0, 0, 0, 0)
         rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
         insert_battle_details_batch(conn, rows)
+        if not cache_sync:
+            promote_battle_persistent(conn, gid)
         return (0, 1, 0, 0)
 
     try:
@@ -266,6 +287,7 @@ def _ingest_one_game_lcu(
         "map_id": full.get("mapId"),
         "game_duration": full.get("gameDuration"),
         "platform_id": full.get("platformId"),
+        "ephemeral": 1 if cache_sync else 0,
     }
     bid = insert_battle_ignore(conn, battle_row)
     if bid is None:
@@ -273,6 +295,8 @@ def _ingest_one_game_lcu(
 
     rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
     insert_battle_details_batch(conn, rows)
+    if not cache_sync:
+        promote_battle_persistent(conn, gid)
     return (1, 0, 0, 0)
 
 
@@ -290,6 +314,7 @@ def _sync_user_matches_sgp(
     mh_base: str,
     sgp_server_id: str,
     entitlement: str,
+    cache_sync: bool = False,
 ) -> dict[str, Any]:
     """LeagueAkari 同源：SGP match-history-query SUMMARY 分页 + LCU get_game 详情。"""
     chunk = min(max(int(sgp_cfg.get("page_count") or sync_cfg.get("page_size") or 100), 10), 200)
@@ -352,6 +377,7 @@ def _sync_user_matches_sgp(
                     party_only,
                     party_min,
                     errors,
+                    cache_sync=cache_sync,
                 )
                 imported += imp
                 merged_detail_into_existing += mer
@@ -377,6 +403,7 @@ def _sync_user_matches_sgp(
         "resolved_sgp_server_id": sgp_server_id,
         "target_puuid": target_puuid,
         "party_only": party_only,
+        "cache_sync": cache_sync,
         "imported_battles": imported,
         "merged_detail_into_existing_battle": merged_detail_into_existing,
         "scanned_games": scanned,
@@ -397,6 +424,7 @@ def sync_user_matches(
     *,
     max_games: int | None = None,
     party_only: bool = True,
+    cache_sync: bool = False,
 ) -> dict[str, Any]:
     """
     同步指定 puuid 的战绩。
@@ -404,6 +432,7 @@ def sync_user_matches(
     详情仍用 LCU get_game；否则走 LCU matches 分页。
     party_only=True：仅入库「绑定好友同队人数 ≥ 阈值」的开黑局。
     party_only=False：入库该账号出现在战绩列表中的全部对局。
+    cache_sync=True：本会话内新入库的对局均为 ephemeral（不参与统计，退出后端清理）。
     """
     sync_cfg = settings.get("sync") or {}
     page_size = int(sync_cfg.get("page_size") or 20)
@@ -423,7 +452,38 @@ def sync_user_matches(
 
     sgp_cfg = settings.get("sgp") or {}
     if sgp_cfg.get("enabled"):
-        mh_base, sgp_sid = _resolve_sgp_match_history(settings, client.connection_meta)
+        mh_base = ""
+        sgp_sid = ""
+        with get_conn(db_path) as _conn:
+            user_shard = get_user_sgp_server_id(_conn, target_puuid)
+        if user_shard:
+            _table = load_league_servers_table(settings)
+            mh_base = match_history_base_from_table(_table, user_shard)
+            sgp_sid = user_shard
+            if not mh_base:
+                return {
+                    "ok": False,
+                    "match_history_source": "sgp",
+                    "target_puuid": target_puuid,
+                    "party_only": party_only,
+                    "resolved_sgp_server_id": sgp_sid,
+                    "error": (
+                        f"该玩家在库中配置的区服「{sgp_sid}」在 league-servers.json 中未配置 matchHistory。"
+                        "请检查 config/league-servers.json 或 settings.sgp.servers。"
+                    ),
+                    "imported_battles": 0,
+                    "merged_detail_into_existing_battle": 0,
+                    "scanned_games": 0,
+                    "skipped_not_party": 0,
+                    "skipped_already_have_detail": 0,
+                    "skipped_or_duplicate": 0,
+                    "pagination_duplicate_stop": False,
+                    "unique_match_ids_seen": 0,
+                    "explain": "",
+                    "errors": [],
+                }
+        else:
+            mh_base, sgp_sid = _resolve_sgp_match_history(settings, client.connection_meta)
         if not sgp_sid:
             return {
                 "ok": False,
@@ -506,6 +566,7 @@ def sync_user_matches(
             mh_base=mh_base,
             sgp_server_id=sgp_sid,
             entitlement=token,
+            cache_sync=cache_sync,
         )
 
     imported = 0
@@ -567,6 +628,7 @@ def sync_user_matches(
                     party_only,
                     party_min,
                     errors,
+                    cache_sync=cache_sync,
                 )
                 imported += imp
                 merged_detail_into_existing += mer
@@ -593,6 +655,7 @@ def sync_user_matches(
         "match_history_source": "lcu",
         "target_puuid": target_puuid,
         "party_only": party_only,
+        "cache_sync": cache_sync,
         "imported_battles": imported,
         "merged_detail_into_existing_battle": merged_detail_into_existing,
         "scanned_games": scanned,
@@ -607,6 +670,60 @@ def sync_user_matches(
     }
 
 
+def import_game_ephemeral(db_path: Path, settings: dict, game_id: int) -> dict[str, Any]:
+    """
+    按 LCU gameId 拉取单场并入库为会话缓存（battle.ephemeral=1）。
+    不参与统计；后端进程正常退出时会删除。若该局已在永久库则拒绝。
+    """
+    gid = int(game_id)
+    lcu_cfg = settings.get("lcu") or {}
+    client = LcuClient(
+        lockfile_path=lcu_cfg.get("lockfile_path") or None,
+        timeout=float(lcu_cfg.get("timeout_seconds") or 15),
+        verify_ssl=bool(lcu_cfg.get("verify_ssl")),
+    )
+    champ_dir = database_abs_path(settings).parent
+    cmap = load_or_fetch_champion_map(champ_dir)
+    load_or_fetch_icon_key_map(champ_dir)
+
+    with get_conn(db_path) as conn:
+        ensure_battle_ephemeral_schema(conn)
+        ex = conn.execute(
+            "SELECT COALESCE(ephemeral, 0) FROM battle WHERE game_id = ?",
+            (gid,),
+        ).fetchone()
+        if ex is not None and int(ex[0]) == 0:
+            return {"ok": False, "error": "该局已在永久库中", "game_id": gid}
+        if ex is not None and int(ex[0]) == 1:
+            conn.execute("DELETE FROM battle WHERE game_id = ?", (gid,))
+
+    try:
+        full = client.get_game(gid)
+    except Exception as e:
+        return {"ok": False, "error": str(e), "game_id": gid}
+
+    with get_conn(db_path) as conn:
+        users = list_users(conn)
+        puuid_to_uid = {u["puuid"]: int(u["id"]) for u in users}
+        battle_row = {
+            "game_id": int(full.get("gameId") or gid),
+            "game_creation": int(full.get("gameCreation") or 0),
+            "queue_id": full.get("queueId"),
+            "game_mode": full.get("gameMode"),
+            "map_id": full.get("mapId"),
+            "game_duration": full.get("gameDuration"),
+            "platform_id": full.get("platformId"),
+            "ephemeral": 1,
+        }
+        bid = insert_battle_ignore(conn, battle_row)
+        if bid is None:
+            return {"ok": False, "error": "写入 battle 失败", "game_id": gid}
+        rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
+        insert_battle_details_batch(conn, rows)
+
+    return {"ok": True, "game_id": gid, "battle_internal_id": bid, "ephemeral": True}
+
+
 def bind_current_summoner_lcu(
     db_path,
     settings: dict,
@@ -614,6 +731,7 @@ def bind_current_summoner_lcu(
     display_name: str | None = None,
     region: str | None = None,
     favorite_lane: str | None = None,
+    sgp_server_id: str | None = None,
 ) -> dict[str, Any]:
     """本机已登录客户端时，用 current-summoner 写入/更新 user 表（无需拼游戏名）。"""
     lcu_cfg = settings.get("lcu") or {}
@@ -639,6 +757,7 @@ def bind_current_summoner_lcu(
     sid = info.get("summonerId")
 
     with get_conn(db_path) as conn:
+        sid_shard = (sgp_server_id or "").strip().upper() or None
         uid = insert_user(
             conn,
             display_name=dn,
@@ -649,6 +768,7 @@ def bind_current_summoner_lcu(
             region=region,
             summoner_id=int(sid) if sid is not None else None,
             favorite_lane=favorite_lane,
+            sgp_server_id=sid_shard,
         )
         conn.commit()
 
@@ -669,6 +789,7 @@ def bind_summoner_lcu(
     summoner_name: str,
     region: str | None = None,
     favorite_lane: str | None = None,
+    sgp_server_id: str | None = None,
 ) -> dict[str, Any]:
     """通过 LCU 查询召唤师并写入 user 表。"""
     lcu_cfg = settings.get("lcu") or {}
@@ -691,6 +812,7 @@ def bind_summoner_lcu(
     summoner_id = info.get("summonerId")
 
     with get_conn(db_path) as conn:
+        sid_shard = (sgp_server_id or "").strip().upper() or None
         uid = insert_user(
             conn,
             display_name=display_name.strip() or summoner_name.strip(),
@@ -701,7 +823,68 @@ def bind_summoner_lcu(
             region=region,
             summoner_id=int(summoner_id) if summoner_id is not None else None,
             favorite_lane=favorite_lane,
+            sgp_server_id=sid_shard,
         )
         conn.commit()
 
     return {"ok": True, "user_id": uid, "puuid": puuid}
+
+
+def _normalize_manual_puuid(raw: str) -> str:
+    """允许粘贴无连字符的 32 位 hex，入库格式与 LCU 常见带连字符 UUID 对齐。"""
+    s = (raw or "").strip().lower().replace("-", "")
+    if len(s) == 32 and all(c in "0123456789abcdef" for c in s):
+        return f"{s[0:8]}-{s[8:12]}-{s[12:16]}-{s[16:20]}-{s[20:32]}"
+    return (raw or "").strip().lower()
+
+
+def bind_manual_cross_region(
+    db_path,
+    settings: dict,
+    *,
+    display_name: str,
+    game_name: str,
+    tag_line: str,
+    puuid: str,
+    sgp_server_id: str,
+    region: str | None = None,
+    favorite_lane: str | None = None,
+) -> dict[str, Any]:
+    """不经 LCU：手动录入 PUUID + SGP 区服 ID，用于当前客户端不在该区时入库并同步战绩。"""
+    sid = (sgp_server_id or "").strip().upper()
+    gn = (game_name or "").strip()
+    tl = (tag_line or "").strip()
+    pid = _normalize_manual_puuid(puuid)
+    if not gn or not tl:
+        return {"ok": False, "error": "请填写 game_name 与 tag_line（展示用，须与该大区账号一致）"}
+    if not pid:
+        return {"ok": False, "error": "请填写 PUUID"}
+    hex_core = pid.replace("-", "")
+    if len(hex_core) < 32 or any(c not in "0123456789abcdef" for c in hex_core):
+        return {"ok": False, "error": "PUUID 格式不正确（需为该区服账号下的完整 PUUID）"}
+
+    table = load_league_servers_table(settings)
+    if sid not in table:
+        return {"ok": False, "error": f"配置中不存在区服「{sid}」，请检查 league-servers.json 或 settings.sgp.servers"}
+    if not match_history_base_from_table(table, sid):
+        return {"ok": False, "error": f"区服「{sid}」未配置 matchHistory，无法经 SGP 拉取战绩列表"}
+
+    dn = (display_name or "").strip() or f"{gn}#{tl}"
+    summoner_name = gn
+
+    with get_conn(db_path) as conn:
+        uid = insert_user(
+            conn,
+            display_name=dn,
+            puuid=pid,
+            game_name=gn,
+            tag_line=tl,
+            summoner_name=summoner_name,
+            region=region,
+            summoner_id=None,
+            favorite_lane=favorite_lane,
+            sgp_server_id=sid,
+        )
+        conn.commit()
+
+    return {"ok": True, "user_id": uid, "puuid": pid, "sgp_server_id": sid}

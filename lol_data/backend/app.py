@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import atexit
 import csv
+from typing import Any
 import io
 import json
 import logging
@@ -13,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 import analysis
@@ -27,6 +29,8 @@ from config import database_abs_path, ensure_config_file, load_settings
 from db import (
     backfill_battle_detail_user_row_ids,
     count_battles,
+    count_ephemeral_battles,
+    delete_ephemeral_battles,
     get_battle_by_game_id,
     get_conn,
     get_user,
@@ -35,12 +39,22 @@ from db import (
     list_battle_details,
     list_users,
     query_battles_page,
+    query_battles_rich_page,
 )
 from lcu_client import LcuClient, read_lcu_connection_info
-from match_history_sync import bind_current_summoner_lcu, bind_summoner_lcu, sync_user_matches
+from match_history_sync import (
+    bind_current_summoner_lcu,
+    bind_manual_cross_region,
+    bind_summoner_lcu,
+    import_game_ephemeral,
+    sync_user_matches,
+)
+from sgp_servers import league_servers_json_path, load_league_servers_table, match_history_base_from_table
 
 # Windows 10/11 常占用 5000（无线显示/AirPlay 等），勿使用 5000 以免后端启不起来
 DEFAULT_PORT = 5050
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+FRONTEND_DIST = (PROJECT_ROOT / "frontend" / "dist").resolve()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -56,6 +70,19 @@ try:
         logger.info("battle_detail.user_row_id 已按 puuid 回填 %s 行（晚绑定玩家纳入统计）", _bf)
 except Exception as e:
     logger.warning("启动时回填 user_row_id 失败: %s", e)
+
+
+def _cleanup_ephemeral_battles_on_exit() -> None:
+    try:
+        with get_conn(DB_PATH) as conn:
+            n = delete_ephemeral_battles(conn)
+        if n:
+            logger.info("进程退出：已清理 %s 局会话缓存战绩（ephemeral）", n)
+    except Exception as e:
+        logger.warning("进程退出：清理会话缓存战绩失败: %s", e)
+
+
+atexit.register(_cleanup_ephemeral_battles_on_exit)
 
 app = Flask(__name__)
 CORS(app)
@@ -165,7 +192,15 @@ def health():
     try:
         with get_conn(DB_PATH) as conn:
             n = count_battles(conn)
-        return ok({"database": str(DB_PATH), "battles": n})
+            ne = count_ephemeral_battles(conn)
+        return ok(
+            {
+                "database": str(DB_PATH),
+                "battles": n,
+                "ephemeral_battles": ne,
+                "persistent_battles": max(0, n - ne),
+            }
+        )
     except Exception as e:
         logger.exception("health DB 失败")
         return jsonify({"ok": False, "error": str(e), "database": str(DB_PATH)}), 503
@@ -173,19 +208,59 @@ def health():
 
 @app.post("/api/users")
 def api_create_user():
-    """绑定召唤师：需本机 LCU 可用；提交游戏内昵称（国服）。"""
+    """绑定召唤师：默认需本机 LCU；bind_mode=manual_sgp 时可手动录入其它腾讯大区 PUUID。"""
     payload = request.get_json(silent=True) or {}
-    display_name = (payload.get("display_name") or "").strip()
-    summoner_name = (payload.get("summoner_name") or "").strip()
+    bind_mode = str(payload.get("bind_mode") or "lcu").strip().lower()
     region = (payload.get("region") or "").strip() or None
     lane = (payload.get("favorite_lane") or "").strip() or None
+    sgp_opt = (payload.get("sgp_server_id") or payload.get("sgpServerId") or "").strip() or None
+
+    if bind_mode == "manual_sgp":
+        display_name = (payload.get("display_name") or "").strip()
+        gn, tl = _game_tag_from_payload(payload)
+        if not gn or not tl:
+            gn = (payload.get("game_name") or "").strip()
+            tl = (payload.get("tag_line") or "").strip()
+        puuid = (payload.get("puuid") or "").strip()
+        sid = (payload.get("sgp_server_id") or payload.get("sgpServerId") or "").strip()
+        if not puuid or not sid:
+            return fail("manual_sgp 须提供 puuid 与 sgp_server_id", code="validation")
+        try:
+            res = bind_manual_cross_region(
+                DB_PATH,
+                SETTINGS,
+                display_name=display_name or (f"{gn}#{tl}" if gn and tl else ""),
+                game_name=gn,
+                tag_line=tl,
+                puuid=puuid,
+                sgp_server_id=sid,
+                region=region,
+                favorite_lane=lane,
+            )
+        except Exception as e:
+            logger.warning("手动绑定失败: %s", e)
+            return fail(str(e), code="internal", status=500)
+        if not res.get("ok"):
+            return fail(res.get("error", "绑定失败"), code="bind")
+        return ok(res)
+
+    display_name = (payload.get("display_name") or "").strip()
+    summoner_name = (payload.get("summoner_name") or "").strip()
     if not summoner_name:
         return fail("缺少 summoner_name", code="validation")
     if not display_name:
         display_name = summoner_name
 
     try:
-        res = bind_summoner_lcu(DB_PATH, SETTINGS, display_name=display_name, summoner_name=summoner_name, region=region, favorite_lane=lane)
+        res = bind_summoner_lcu(
+            DB_PATH,
+            SETTINGS,
+            display_name=display_name,
+            summoner_name=summoner_name,
+            region=region,
+            favorite_lane=lane,
+            sgp_server_id=sgp_opt,
+        )
     except Exception as e:
         logger.warning("绑定失败: %s", e)
         return fail(f"LCU 调用失败: {e}", code="lcu", status=502)
@@ -293,6 +368,54 @@ def api_user_heroes_by_riot():
 def api_meta_game_modes():
     """玩法大类说明与 bucket 列表（供前端筛选）。"""
     return ok(game_modes.meta_response())
+
+
+@app.get("/api/meta/tencent-servers")
+def api_meta_tencent_servers():
+    """腾讯大区 SGP ID 列表（仅含已配置 matchHistory 的项），供手动绑定下拉框。"""
+    table = load_league_servers_table(SETTINGS)
+    zh: dict[str, str] = {}
+    path = league_servers_json_path(SETTINGS)
+    if path.is_file():
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            zh = (data.get("serverNames") or {}).get("zh-CN") or {}
+        except (OSError, json.JSONDecodeError):
+            pass
+    rows: list[dict[str, str]] = []
+    for sid in sorted(table.keys()):
+        sid_u = str(sid).upper()
+        if not sid_u.startswith("TENCENT_"):
+            continue
+        if not match_history_base_from_table(table, sid_u):
+            continue
+        rows.append({"id": sid_u, "label": zh.get(sid_u) or zh.get(sid) or sid_u})
+    return ok(rows)
+
+
+@app.get("/api/meta/champions-played")
+def api_meta_champions_played():
+    """已绑定玩家使用过的英雄列表（含全局出场次数），随 mode 筛选玩法桶。"""
+    data = analysis.distinct_played_champions(DB_PATH, mode_bucket=_mode_query_param())
+    return ok(data)
+
+
+@app.get("/api/heroes/by-champion")
+def api_heroes_by_champion():
+    """指定英雄：各绑定玩家在该英雄上的战绩汇总。"""
+    raw = request.args.get("champion_id")
+    if raw is None or str(raw).strip() == "":
+        return fail("缺少 champion_id", code="validation", status=400)
+    try:
+        champion_id = int(raw)
+    except ValueError:
+        return fail("champion_id 须为整数", code="validation", status=400)
+    min_games = max(int(request.args.get("min_games") or 1), 1)
+    data = analysis.hero_player_breakdown(
+        DB_PATH, champion_id, min_games=min_games, mode_bucket=_mode_query_param()
+    )
+    return ok(data)
 
 
 def _lcu_info_payload():
@@ -742,6 +865,66 @@ def api_sync():
     return ok({"results": results})
 
 
+@app.post("/api/cache/sync")
+def api_cache_sync():
+    """
+    按正式同步流程拉取一名或多名已绑定玩家的战绩，但新入库的对局一律为会话缓存（ephemeral），不计入统计，
+    关闭后端进程时删除。参数与 POST /api/sync 相同：riot_id / user_id / party_only / max_games；留空账号则对全员逐个缓存。
+    """
+    payload = request.get_json(silent=True) or {}
+    uid = payload.get("user_id")
+    max_games = payload.get("max_games")
+    party_only = payload.get("party_only")
+    if party_only is None:
+        party_only = bool((SETTINGS.get("sync") or {}).get("party_only", True))
+    else:
+        party_only = bool(party_only)
+
+    with get_conn(DB_PATH) as conn:
+        users = list_users(conn)
+    if not users:
+        return fail("请先绑定至少一名好友账号", code="validation")
+
+    targets = users
+    if uid is not None:
+        targets = [u for u in users if int(u["id"]) == int(uid)]
+        if not targets:
+            return fail("指定的 user_id 不存在", code="not_found", status=404)
+    else:
+        gn, tl = _game_tag_from_payload(payload)
+        if gn and tl:
+            with get_conn(DB_PATH) as conn:
+                u = get_user_by_game_tag(conn, gn, tl)
+            if not u:
+                return fail(
+                    "未找到该游戏名+标签；请确认已绑定（与客户端 Riot ID 一致）",
+                    code="not_found",
+                    status=404,
+                )
+            targets = [u]
+
+    results = []
+    max_games_i = int(max_games) if max_games is not None else None
+
+    for u in targets:
+        try:
+            r = sync_user_matches(
+                DB_PATH,
+                SETTINGS,
+                u["puuid"],
+                max_games=max_games_i,
+                party_only=party_only,
+                cache_sync=True,
+            )
+            r["display_name"] = u["display_name"]
+            results.append(r)
+        except Exception as e:
+            logger.warning("缓存同步用户 %s 失败: %s", u["id"], e)
+            results.append({"ok": False, "display_name": u["display_name"], "error": str(e)})
+
+    return ok({"results": results, "cache_sync": True})
+
+
 @app.get("/api/users/<int:user_id>/stats")
 def api_user_stats(user_id: int):
     data = analysis.personal_stats(DB_PATH, user_id, mode_bucket=_mode_query_param())
@@ -774,10 +957,25 @@ def api_stats_duo():
     return ok(data)
 
 
+_RANKING_KINDS = frozenset(
+    {
+        "winrate",
+        "mvp",
+        "kda",
+        "avg_damage",
+        "avg_gold",
+        "avg_damage_taken",
+        "avg_kills",
+        "avg_deaths",
+        "avg_assists",
+    }
+)
+
+
 @app.get("/api/rankings")
 def api_rankings():
     kind = (request.args.get("kind") or "winrate").lower()
-    if kind not in ("winrate", "mvp", "kda"):
+    if kind not in _RANKING_KINDS:
         kind = "winrate"
     limit = int(request.args.get("limit") or 20)
     data = analysis.rankings(DB_PATH, kind=kind, limit=limit, mode_bucket=_mode_query_param())
@@ -820,15 +1018,88 @@ def api_battles():
     return ok({"page": page, "limit": limit, "total": total, "items": rows})
 
 
+@app.get("/api/battles/rich")
+def api_battles_rich():
+    """
+    分页战绩卡片数据：每局含 battle + participants（battle_detail）。
+    focus_user_id：优先将该绑定用户在局内的行作为 focus_participant；否则取该局首个 user_row_id 非空的行。
+    """
+    page = max(int(request.args.get("page") or 1), 1)
+    limit = min(max(int(request.args.get("limit") or 20), 1), 200)
+    offset = (page - 1) * limit
+    raw_focus = request.args.get("focus_user_id")
+    focus_uid: int | None = None
+    if raw_focus is not None and str(raw_focus).strip() != "":
+        try:
+            focus_uid = int(raw_focus)
+        except ValueError:
+            focus_uid = None
+
+    with get_conn(DB_PATH) as conn:
+        chunks = query_battles_rich_page(conn, limit=limit, offset=offset)
+        total = count_battles(conn)
+
+    items: list[dict[str, Any]] = []
+    for chunk in chunks:
+        battle = chunk["battle"]
+        parts: list[dict[str, Any]] = chunk["participants"]
+        focus_p: dict[str, Any] | None = None
+        if focus_uid is not None:
+            for p in parts:
+                if p.get("user_row_id") == focus_uid:
+                    focus_p = p
+                    break
+        if focus_p is None:
+            for p in parts:
+                if p.get("user_row_id") is not None:
+                    focus_p = p
+                    break
+        items.append({"battle": battle, "participants": parts, "focus_participant": focus_p})
+
+    return ok({"page": page, "limit": limit, "total": total, "items": items})
+
+
 @app.get("/api/games/<int:game_id>/details")
 def api_game_details(game_id: int):
-    """单局：battle 摘要 + 已保存的 10 人明细（同步时从 LCU get_game 抽取的字段）。"""
+    """单局：battle 摘要 + 已保存的 10 人明细；每人含扁平字段 + stats_json（LCU participants[].stats 全量）。"""
     with get_conn(DB_PATH) as conn:
         b = get_battle_by_game_id(conn, game_id)
         if not b:
             return fail("未找到该局；请先同步且确认 game_id 为 LCU 对局编号", code="not_found", status=404)
         parts = list_battle_details(conn, int(b["id"]))
-    return ok({"battle": b, "participants": parts, "note": "非 LCU 原始 JSON 全量，仅为入库字段。"})
+    return ok({"battle": b, "participants": parts})
+
+
+@app.post("/api/cache/game")
+def api_cache_import_game():
+    """
+    按 LCU gameId 拉取单场并写入会话缓存（ephemeral=1）。
+    不参与统计与导出；后端正常退出时自动删除。若该局已在永久库则拒绝。
+    """
+    payload = request.get_json(silent=True) or {}
+    raw = payload.get("game_id")
+    if raw is None:
+        return fail("缺少 game_id", code="validation")
+    try:
+        gid_i = int(raw)
+    except (TypeError, ValueError):
+        return fail("game_id 无效", code="validation")
+    try:
+        r = import_game_ephemeral(DB_PATH, SETTINGS, gid_i)
+    except Exception as e:
+        logger.exception("会话缓存入库失败 game_id=%s", gid_i)
+        return fail(str(e), code="lcu", status=502)
+    if not r.get("ok"):
+        return fail(r.get("error") or "缓存入库失败", code="cache", status=400)
+    return ok(r)
+
+
+@app.delete("/api/cache/games")
+def api_cache_clear_all():
+    """立即清空所有会话缓存局（无需等到进程退出）。"""
+    with get_conn(DB_PATH) as conn:
+        n = delete_ephemeral_battles(conn)
+    return ok({"deleted_battles": n})
 
 
 _EXPORT_DETAIL_SQL = """
@@ -837,9 +1108,10 @@ SELECT b.game_id AS lcu_game_id, b.game_creation, b.queue_id, b.game_mode, b.map
        d.puuid, d.user_row_id, d.summoner_display, d.champion_id, d.champion_name,
        d.team_id, d.lane_cn, d.kills, d.deaths, d.assists, d.gold_earned, d.cs, d.win,
        d.vision_score, d.total_damage, d.total_player_score, d.total_score_rank,
-       d.team_kills, d.kill_participation, d.is_mvp_approx
+       d.team_kills, d.kill_participation, d.is_mvp_approx, d.stats_json
 FROM battle_detail d
 JOIN battle b ON b.id = d.battle_id
+WHERE COALESCE(b.ephemeral, 0) = 0
 ORDER BY b.game_creation DESC, d.team_id, d.champion_id
 """
 
@@ -885,11 +1157,41 @@ def export_battle_details_json():
     )
 
 
+@app.route("/", defaults={"path": ""})
+@app.get("/<path:path>")
+def serve_frontend(path: str):
+    """生产环境托管 frontend/dist（需先 npm run build）。开发时常用 Vite :5173，可不构建。"""
+    if path.startswith("api"):
+        return fail("Not found", code="not_found", status=404)
+    if not FRONTEND_DIST.is_dir():
+        return Response(
+            "<!DOCTYPE html><meta charset=utf-8>"
+            "<p>前端未构建。本地开发请开 Vite：<code>npm run dev</code>（默认 <code>http://127.0.0.1:5173</code>）。</p>"
+            "<p>单机对外访问请先：<code>cd frontend && npm run build</code>，再用 <code>FLASK_HOST=0.0.0.0</code> 启动后端。</p>",
+            mimetype="text/html; charset=utf-8",
+            status=503,
+        )
+    root = FRONTEND_DIST
+    if path:
+        candidate = (root / path).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return fail("Bad path", status=400)
+        if candidate.is_file():
+            return send_from_directory(root, path)
+    return send_from_directory(root, "index.html")
+
+
 if __name__ == "__main__":
     import os
 
     port = int(os.environ.get("FLASK_PORT", DEFAULT_PORT))
+    host = (os.environ.get("FLASK_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+    debug = os.environ.get("FLASK_DEBUG", "true").lower() in ("1", "true", "yes")
     use_reloader = os.environ.get("FLASK_USE_RELOADER", "true").lower() in ("1", "true", "yes")
-    logger.info("Flask 监听 http://127.0.0.1:%s （Windows 勿用 5000，易被系统占用）", port)
-    app.run(host="127.0.0.1", port=port, debug=True, use_reloader=use_reloader)
+    logger.info("Flask 监听 http://%s:%s （Windows 勿用 5000，易被系统占用）", host, port)
+    if host == "0.0.0.0":
+        logger.info("已向所有网卡开放；同步仍依赖本机 LCU，勿在无防护情况下把该端口暴露到公网。")
+    app.run(host=host, port=port, debug=debug, use_reloader=use_reloader and debug)
 

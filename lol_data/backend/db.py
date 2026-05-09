@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -34,7 +35,8 @@ CREATE TABLE IF NOT EXISTS battle (
     game_mode TEXT,
     map_id INTEGER,
     game_duration INTEGER,
-    platform_id TEXT
+    platform_id TEXT,
+    ephemeral INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_battle_creation ON battle(game_creation DESC);
@@ -62,6 +64,7 @@ CREATE TABLE IF NOT EXISTS battle_detail (
     team_kills INTEGER DEFAULT 0,
     kill_participation REAL,
     is_mvp_approx INTEGER DEFAULT 0,
+    stats_json TEXT,
     FOREIGN KEY (battle_id) REFERENCES battle(id) ON DELETE CASCADE,
     FOREIGN KEY (user_row_id) REFERENCES user(id),
     UNIQUE(battle_id, puuid)
@@ -72,11 +75,35 @@ CREATE INDEX IF NOT EXISTS idx_detail_battle ON battle_detail(battle_id);
 """
 
 
+def ensure_battle_detail_schema(conn: sqlite3.Connection) -> None:
+    """旧库补列：participants[].stats 全量 JSON。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(battle_detail)").fetchall()}
+    if "stats_json" not in cols:
+        conn.execute("ALTER TABLE battle_detail ADD COLUMN stats_json TEXT")
+
+
+def ensure_user_schema(conn: sqlite3.Connection) -> None:
+    """旧库补列：SGP 战绩区服（与其它大区玩家同步时用）。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(user)").fetchall()}
+    if "sgp_server_id" not in cols:
+        conn.execute("ALTER TABLE user ADD COLUMN sgp_server_id TEXT")
+
+
+def ensure_battle_ephemeral_schema(conn: sqlite3.Connection) -> None:
+    """旧库补列：会话缓存局（关闭后端时删除，不参与统计）。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(battle)").fetchall()}
+    if "ephemeral" not in cols:
+        conn.execute("ALTER TABLE battle ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0")
+
+
 def init_db(db_path: Path) -> None:
     """创建数据文件与表结构。"""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        ensure_battle_detail_schema(conn)
+        ensure_user_schema(conn)
+        ensure_battle_ephemeral_schema(conn)
         conn.commit()
 
 
@@ -112,11 +139,15 @@ def insert_user(
     region: str | None = None,
     summoner_id: int | None = None,
     favorite_lane: str | None = None,
+    sgp_server_id: str | None = None,
 ) -> int:
+    ensure_user_schema(conn)
     conn.execute(
         """
-        INSERT INTO user (display_name, game_name, tag_line, summoner_name, region, puuid, summoner_id, favorite_lane)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO user (
+            display_name, game_name, tag_line, summoner_name, region, puuid, summoner_id, favorite_lane, sgp_server_id
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(puuid) DO UPDATE SET
             display_name=excluded.display_name,
             game_name=excluded.game_name,
@@ -124,7 +155,8 @@ def insert_user(
             summoner_name=excluded.summoner_name,
             region=excluded.region,
             summoner_id=excluded.summoner_id,
-            favorite_lane=excluded.favorite_lane
+            favorite_lane=excluded.favorite_lane,
+            sgp_server_id=COALESCE(excluded.sgp_server_id, user.sgp_server_id)
         """,
         (
             display_name,
@@ -135,6 +167,7 @@ def insert_user(
             puuid,
             summoner_id,
             favorite_lane,
+            sgp_server_id,
         ),
     )
     row = conn.execute("SELECT id FROM user WHERE puuid = ?", (puuid,)).fetchone()
@@ -163,6 +196,17 @@ def backfill_battle_detail_user_row_ids(conn: sqlite3.Connection) -> int:
 def list_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     cur = conn.execute("SELECT * FROM user ORDER BY id")
     return [dict(r) for r in cur.fetchall()]
+
+
+def get_user_sgp_server_id(conn: sqlite3.Connection, puuid: str) -> str | None:
+    """若该行配置了独立 SGP 区服（腾讯 TENCENT_*），同步战绩时使用。"""
+    ensure_user_schema(conn)
+    cur = conn.execute("SELECT sgp_server_id FROM user WHERE puuid = ?", (puuid,))
+    r = cur.fetchone()
+    if not r or r[0] is None:
+        return None
+    s = str(r[0]).strip().upper()
+    return s or None
 
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
@@ -212,17 +256,40 @@ def get_all_puuids(conn: sqlite3.Connection) -> set[str]:
 
 def insert_battle_ignore(conn: sqlite3.Connection, battle_row: dict[str, Any]) -> int | None:
     """插入 battle，若 game_id 冲突则返回已有 id。"""
+    row = {**battle_row, "ephemeral": int(battle_row.get("ephemeral", 0))}
     cur = conn.execute(
         """
-        INSERT OR IGNORE INTO battle (game_id, game_creation, queue_id, game_mode, map_id, game_duration, platform_id)
-        VALUES (:game_id, :game_creation, :queue_id, :game_mode, :map_id, :game_duration, :platform_id)
+        INSERT OR IGNORE INTO battle (
+            game_id, game_creation, queue_id, game_mode, map_id, game_duration, platform_id, ephemeral
+        )
+        VALUES (:game_id, :game_creation, :queue_id, :game_mode, :map_id, :game_duration, :platform_id, :ephemeral)
         """,
-        battle_row,
+        row,
     )
     if cur.rowcount:
         return int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
-    r = conn.execute("SELECT id FROM battle WHERE game_id = ?", (battle_row["game_id"],)).fetchone()
+    r = conn.execute("SELECT id FROM battle WHERE game_id = ?", (row["game_id"],)).fetchone()
     return int(r[0]) if r else None
+
+
+def promote_battle_persistent(conn: sqlite3.Connection, game_id: int) -> None:
+    """同步命中该局时降为永久入库（覆盖此前的会话缓存标记）。"""
+    conn.execute(
+        "UPDATE battle SET ephemeral = 0 WHERE game_id = ?",
+        (int(game_id),),
+    )
+
+
+def delete_ephemeral_battles(conn: sqlite3.Connection) -> int:
+    """删除所有 ephemeral=1 的对局及其 battle_detail（级联）。"""
+    cur = conn.execute("DELETE FROM battle WHERE COALESCE(ephemeral, 0) = 1")
+    return int(cur.rowcount or 0)
+
+
+def count_ephemeral_battles(conn: sqlite3.Connection) -> int:
+    return int(
+        conn.execute("SELECT COUNT(*) FROM battle WHERE COALESCE(ephemeral, 0) = 1").fetchone()[0]
+    )
 
 
 def insert_battle_details_batch(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
@@ -235,12 +302,12 @@ def insert_battle_details_batch(conn: sqlite3.Connection, rows: list[dict[str, A
             battle_id, user_row_id, puuid, summoner_display, champion_id, champion_name,
             team_id, lane_cn, kills, deaths, assists, gold_earned, cs, win,
             vision_score, total_damage, total_player_score, total_score_rank,
-            team_kills, kill_participation, is_mvp_approx
+            team_kills, kill_participation, is_mvp_approx, stats_json
         ) VALUES (
             :battle_id, :user_row_id, :puuid, :summoner_display, :champion_id, :champion_name,
             :team_id, :lane_cn, :kills, :deaths, :assists, :gold_earned, :cs, :win,
             :vision_score, :total_damage, :total_player_score, :total_score_rank,
-            :team_kills, :kill_participation, :is_mvp_approx
+            :team_kills, :kill_participation, :is_mvp_approx, :stats_json
         )
         """,
         rows,
@@ -275,6 +342,35 @@ def query_battles_page(conn: sqlite3.Connection, limit: int = 50, offset: int = 
         (limit, offset),
     )
     return [dict(r) for r in cur.fetchall()]
+
+
+def query_battles_rich_page(conn: sqlite3.Connection, limit: int = 25, offset: int = 0) -> list[dict[str, Any]]:
+    """
+    分页 battle + 本页全部 battle_detail（按 battle_id 分组）。
+    每项: {"battle": row, "participants": [detail, ...]}，顺序与游戏时间倒序一致。
+    """
+    battles_list = query_battles_page(conn, limit=limit, offset=offset)
+    if not battles_list:
+        return []
+    ids = [int(b["id"]) for b in battles_list]
+    placeholders = ",".join("?" * len(ids))
+    cur = conn.execute(
+        f"""
+        SELECT * FROM battle_detail
+        WHERE battle_id IN ({placeholders})
+        ORDER BY battle_id, team_id, champion_id
+        """,
+        ids,
+    )
+    by_battle: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for r in cur.fetchall():
+        row = dict(r)
+        by_battle[int(row["battle_id"])].append(row)
+    out: list[dict[str, Any]] = []
+    for b in battles_list:
+        bid = int(b["id"])
+        out.append({"battle": b, "participants": by_battle.get(bid, [])})
+    return out
 
 
 def count_battles(conn: sqlite3.Connection) -> int:
