@@ -1,9 +1,9 @@
-# OS
+# --- OS ---
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# Python
+# --- Python ---
 __pycache__/
 *.py[cod]
 *$py.class
@@ -11,41 +11,50 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+.eggs/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
 
-# Node / frontend build
-node_modules/
-dist/
-.vite/
+# --- Node / 前端 ---
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
-# Env & local secrets
+# --- 本地环境与密钥（勿提交） ---
 .env
 .env.*
 !.env.example
 
-# Logs
+# --- 本项目本地配置（含可选 token；模板见 settings.example.json） ---
+config/settings.json
+
+# --- 数据库备份（勿提交个人战绩） ---
+database/backups/
+
+# --- SQLite 与本地战绩库 ---
+database/*.db
+database/*.db-journal
+database/*.db-wal
+database/*.db-shm
+
+# --- 运行时缓存（头像等，可从客户端/CDN 再拉） ---
+database/champion_icons/
+database/champion_icon_keys.json
+
+# --- 日志 ---
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# IDE / editor
+# --- IDE ---
 .idea/
 .vscode/
 *.swp
 *.swo
 
-# SQLite / local databases
-*.db
-
-# Reference clone (remove this line if you want to track it)
-LeagueAkari-main/
-
-# lol_data — generated / local assets (keep examples in repo)
-lol_data/database/*.db
-lol_data/database/champions_zh_CN.json
-lol_data/database/champion_icon_keys.json
-lol_data/database/champion_icons/
-lol_data/config/settings.json
+lol_data/
+*-main/

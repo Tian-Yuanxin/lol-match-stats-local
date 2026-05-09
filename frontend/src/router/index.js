@@ -1,0 +1,23 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import Home from '../views/Home.vue'
+import Users from '../views/Users.vue'
+import Sync from '../views/Sync.vue'
+import Personal from '../views/Personal.vue'
+import Rankings from '../views/Rankings.vue'
+import Heroes from '../views/Heroes.vue'
+import Party from '../views/Party.vue'
+import Battles from '../views/Battles.vue'
+
+export default createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', name: 'home', component: Home },
+    { path: '/users', name: 'users', component: Users },
+    { path: '/sync', name: 'sync', component: Sync },
+    { path: '/personal', name: 'personal', component: Personal },
+    { path: '/rankings', name: 'rankings', component: Rankings },
+    { path: '/heroes', name: 'heroes', component: Heroes },
+    { path: '/party', name: 'party', component: Party },
+    { path: '/battles', name: 'battles', component: Battles }
+  ]
+})
