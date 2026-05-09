@@ -1,0 +1,51 @@
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend build
+node_modules/
+dist/
+.vite/
+
+# Env & local secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# SQLite / local databases
+*.db
+
+# Reference clone (remove this line if you want to track it)
+LeagueAkari-main/
+
+# lol_data — generated / local assets (keep examples in repo)
+lol_data/database/*.db
+lol_data/database/champions_zh_CN.json
+lol_data/database/champion_icon_keys.json
+lol_data/database/champion_icons/
+lol_data/config/settings.json

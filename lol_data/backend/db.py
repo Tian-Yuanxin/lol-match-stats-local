@@ -1,0 +1,286 @@
+# -*- coding: utf-8 -*-
+"""SQLite 初始化与通用 CRUD（三张核心表）。"""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS user (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    display_name TEXT NOT NULL,
+    game_name TEXT,
+    tag_line TEXT,
+    summoner_name TEXT,
+    region TEXT,
+    puuid TEXT NOT NULL UNIQUE,
+    summoner_id INTEGER,
+    favorite_lane TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS battle (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id INTEGER NOT NULL UNIQUE,
+    game_creation INTEGER NOT NULL,
+    queue_id INTEGER,
+    game_mode TEXT,
+    map_id INTEGER,
+    game_duration INTEGER,
+    platform_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_battle_creation ON battle(game_creation DESC);
+
+CREATE TABLE IF NOT EXISTS battle_detail (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    battle_id INTEGER NOT NULL,
+    user_row_id INTEGER,
+    puuid TEXT NOT NULL,
+    summoner_display TEXT,
+    champion_id INTEGER NOT NULL,
+    champion_name TEXT,
+    team_id INTEGER NOT NULL,
+    lane_cn TEXT,
+    kills INTEGER DEFAULT 0,
+    deaths INTEGER DEFAULT 0,
+    assists INTEGER DEFAULT 0,
+    gold_earned INTEGER DEFAULT 0,
+    cs INTEGER DEFAULT 0,
+    win INTEGER NOT NULL DEFAULT 0,
+    vision_score INTEGER DEFAULT 0,
+    total_damage INTEGER DEFAULT 0,
+    total_player_score REAL,
+    total_score_rank INTEGER,
+    team_kills INTEGER DEFAULT 0,
+    kill_participation REAL,
+    is_mvp_approx INTEGER DEFAULT 0,
+    FOREIGN KEY (battle_id) REFERENCES battle(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_row_id) REFERENCES user(id),
+    UNIQUE(battle_id, puuid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_detail_user ON battle_detail(user_row_id);
+CREATE INDEX IF NOT EXISTS idx_detail_battle ON battle_detail(battle_id);
+"""
+
+
+def init_db(db_path: Path) -> None:
+    """创建数据文件与表结构。"""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA)
+        conn.commit()
+
+
+@contextmanager
+def get_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return dict(row)
+
+
+def insert_user(
+    conn: sqlite3.Connection,
+    *,
+    display_name: str,
+    puuid: str,
+    game_name: str | None = None,
+    tag_line: str | None = None,
+    summoner_name: str | None = None,
+    region: str | None = None,
+    summoner_id: int | None = None,
+    favorite_lane: str | None = None,
+) -> int:
+    conn.execute(
+        """
+        INSERT INTO user (display_name, game_name, tag_line, summoner_name, region, puuid, summoner_id, favorite_lane)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(puuid) DO UPDATE SET
+            display_name=excluded.display_name,
+            game_name=excluded.game_name,
+            tag_line=excluded.tag_line,
+            summoner_name=excluded.summoner_name,
+            region=excluded.region,
+            summoner_id=excluded.summoner_id,
+            favorite_lane=excluded.favorite_lane
+        """,
+        (
+            display_name,
+            game_name,
+            tag_line,
+            summoner_name,
+            region,
+            puuid,
+            summoner_id,
+            favorite_lane,
+        ),
+    )
+    row = conn.execute("SELECT id FROM user WHERE puuid = ?", (puuid,)).fetchone()
+    uid = int(row[0])
+    backfill_battle_detail_user_row_ids(conn)
+    return uid
+
+
+def backfill_battle_detail_user_row_ids(conn: sqlite3.Connection) -> int:
+    """
+    按 puuid 写入 battle_detail.user_row_id。
+    解决：先同步的对局里已有两人明细，但晚绑定的那个人曾为 NULL，统计用 user_row_id 会漏局。
+    """
+    cur = conn.execute(
+        """
+        UPDATE battle_detail
+        SET user_row_id = (
+            SELECT u.id FROM user u WHERE u.puuid = battle_detail.puuid LIMIT 1
+        )
+        WHERE EXISTS (SELECT 1 FROM user u WHERE u.puuid = battle_detail.puuid)
+        """
+    )
+    return int(cur.rowcount or 0)
+
+
+def list_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    cur = conn.execute("SELECT * FROM user ORDER BY id")
+    return [dict(r) for r in cur.fetchall()]
+
+
+def get_user(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
+    cur = conn.execute("SELECT * FROM user WHERE id = ?", (user_id,))
+    r = cur.fetchone()
+    return dict(r) if r else None
+
+
+def get_user_by_game_tag(conn: sqlite3.Connection, game_name: str, tag_line: str) -> dict[str, Any] | None:
+    """
+    玩家可见的 Riot ID：gameName + tagLine（客户端展示为 游戏名#标签）。
+    与入库字段 user.game_name / user.tag_line 对应（trim 后比对；再做一遍 lower 兼容大小写）。
+    """
+    gn = (game_name or "").strip()
+    tl = (tag_line or "").strip()
+    if not gn or not tl:
+        return None
+    cur = conn.execute(
+        """
+        SELECT * FROM user
+        WHERE TRIM(COALESCE(game_name, '')) = ?
+          AND TRIM(COALESCE(tag_line, '')) = ?
+        LIMIT 1
+        """,
+        (gn, tl),
+    )
+    r = cur.fetchone()
+    if r:
+        return dict(r)
+    cur = conn.execute(
+        """
+        SELECT * FROM user
+        WHERE lower(TRIM(COALESCE(game_name, ''))) = lower(?)
+          AND lower(TRIM(COALESCE(tag_line, ''))) = lower(?)
+        LIMIT 1
+        """,
+        (gn, tl),
+    )
+    r = cur.fetchone()
+    return dict(r) if r else None
+
+
+def get_all_puuids(conn: sqlite3.Connection) -> set[str]:
+    cur = conn.execute("SELECT puuid FROM user")
+    return {r[0] for r in cur.fetchall()}
+
+
+def insert_battle_ignore(conn: sqlite3.Connection, battle_row: dict[str, Any]) -> int | None:
+    """插入 battle，若 game_id 冲突则返回已有 id。"""
+    cur = conn.execute(
+        """
+        INSERT OR IGNORE INTO battle (game_id, game_creation, queue_id, game_mode, map_id, game_duration, platform_id)
+        VALUES (:game_id, :game_creation, :queue_id, :game_mode, :map_id, :game_duration, :platform_id)
+        """,
+        battle_row,
+    )
+    if cur.rowcount:
+        return int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+    r = conn.execute("SELECT id FROM battle WHERE game_id = ?", (battle_row["game_id"],)).fetchone()
+    return int(r[0]) if r else None
+
+
+def insert_battle_details_batch(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """批量写入详情，冲突则忽略（去重）。"""
+    if not rows:
+        return
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO battle_detail (
+            battle_id, user_row_id, puuid, summoner_display, champion_id, champion_name,
+            team_id, lane_cn, kills, deaths, assists, gold_earned, cs, win,
+            vision_score, total_damage, total_player_score, total_score_rank,
+            team_kills, kill_participation, is_mvp_approx
+        ) VALUES (
+            :battle_id, :user_row_id, :puuid, :summoner_display, :champion_id, :champion_name,
+            :team_id, :lane_cn, :kills, :deaths, :assists, :gold_earned, :cs, :win,
+            :vision_score, :total_damage, :total_player_score, :total_score_rank,
+            :team_kills, :kill_participation, :is_mvp_approx
+        )
+        """,
+        rows,
+    )
+
+
+def get_battle_by_game_id(conn: sqlite3.Connection, game_id: int) -> dict[str, Any] | None:
+    """按 LCU 对局 id（game_id）查 battle 行。"""
+    cur = conn.execute("SELECT * FROM battle WHERE game_id = ?", (game_id,))
+    r = cur.fetchone()
+    return dict(r) if r else None
+
+
+def list_battle_details(conn: sqlite3.Connection, battle_internal_id: int) -> list[dict[str, Any]]:
+    """一局内全部参战者明细（入库时的抽取字段）。"""
+    cur = conn.execute(
+        """
+        SELECT * FROM battle_detail
+        WHERE battle_id = ?
+        ORDER BY team_id, champion_id
+        """,
+        (battle_internal_id,),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
+def query_battles_page(conn: sqlite3.Connection, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    cur = conn.execute(
+        """
+        SELECT * FROM battle ORDER BY game_creation DESC LIMIT ? OFFSET ?
+        """,
+        (limit, offset),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
+def count_battles(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM battle").fetchone()[0])
+
+
+def delete_all_data(conn: sqlite3.Connection) -> None:
+    """清空战绩（保留用户表可单独扩展；此处删除 battle 级联 detail）。"""
+    conn.execute("DELETE FROM battle_detail")
+    conn.execute("DELETE FROM battle")

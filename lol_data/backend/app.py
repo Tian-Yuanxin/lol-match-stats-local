@@ -1,0 +1,833 @@
+# -*- coding: utf-8 -*-
+"""Flask REST 入口：战绩绑定、同步、统计分析。"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import re
+from html import escape
+from pathlib import Path
+
+import requests
+
+from flask import Flask, Response, jsonify, request
+from flask_cors import CORS
+
+import analysis
+from champions import (
+    communitydragon_champion_icon_url,
+    ddragon_champion_icon_url,
+    load_or_fetch_icon_key_map,
+)
+from config import database_abs_path, ensure_config_file, load_settings
+from db import (
+    backfill_battle_detail_user_row_ids,
+    count_battles,
+    get_battle_by_game_id,
+    get_conn,
+    get_user,
+    get_user_by_game_tag,
+    init_db,
+    list_battle_details,
+    list_users,
+    query_battles_page,
+)
+from lcu_client import LcuClient, read_lcu_connection_info
+from match_history_sync import bind_current_summoner_lcu, bind_summoner_lcu, sync_user_matches
+
+# Windows 10/11 常占用 5000（无线显示/AirPlay 等），勿使用 5000 以免后端启不起来
+DEFAULT_PORT = 5050
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+ensure_config_file()
+SETTINGS = load_settings()
+DB_PATH = database_abs_path(SETTINGS)
+init_db(DB_PATH)
+try:
+    with get_conn(DB_PATH) as conn:
+        _bf = backfill_battle_detail_user_row_ids(conn)
+    if _bf:
+        logger.info("battle_detail.user_row_id 已按 puuid 回填 %s 行（晚绑定玩家纳入统计）", _bf)
+except Exception as e:
+    logger.warning("启动时回填 user_row_id 失败: %s", e)
+
+app = Flask(__name__)
+CORS(app)
+
+
+def ok(data=None, **extra):
+    body = {"ok": True}
+    if data is not None:
+        body["data"] = data
+    body.update(extra)
+    return jsonify(body)
+
+
+def _parse_riot_id(s: str) -> tuple[str, str] | None:
+    """客户端展示的 GameName#TAG；按最后一个 # 拆分（TAG 内通常不含 #）。"""
+    s = (s or "").strip()
+    if "#" not in s:
+        return None
+    i = s.rfind("#")
+    left, right = s[:i].strip(), s[i + 1 :].strip()
+    if left and right:
+        return left, right
+    return None
+
+
+def _game_tag_from_query() -> tuple[str, str]:
+    """Query: game_name / gameName + tag_line / tagLine，或单独 riot_id / riotId（URL 编码 # 为 %23）。"""
+    gn = request.args.get("game_name") or request.args.get("gameName") or ""
+    tl = request.args.get("tag_line") or request.args.get("tagLine") or ""
+    riot = request.args.get("riot_id") or request.args.get("riotId") or ""
+    gn = str(gn).strip()
+    tl = str(tl).strip()
+    riot = str(riot).strip()
+    if riot and (not gn or not tl):
+        p = _parse_riot_id(riot)
+        if p:
+            gn, tl = p
+    return gn, tl
+
+
+def _game_tag_from_payload(payload: dict) -> tuple[str, str]:
+    gn = payload.get("game_name") or payload.get("gameName") or ""
+    tl = payload.get("tag_line") or payload.get("tagLine") or ""
+    riot = payload.get("riot_id") or payload.get("riotId") or ""
+    gn = str(gn).strip()
+    tl = str(tl).strip()
+    riot = str(riot).strip()
+    if riot and (not gn or not tl):
+        p = _parse_riot_id(riot)
+        if p:
+            gn, tl = p
+    return gn, tl
+
+
+def fail(message: str, code: str = "error", status: int = 400):
+    return jsonify({"ok": False, "error": message, "code": code}), status
+
+
+def _lcu_info_html_page(payload: dict | None, error: str | None, http_status: int = 200) -> Response:
+    """Readable HTML so browsers do not look blank; paths may contain non-ASCII."""
+    if error:
+        inner = f"<h1>LCU info — error</h1><p style=\"color:#b00\">{escape(error)}</p>"
+    else:
+        assert payload is not None
+        rows = "".join(
+            f"<tr><th>{escape(k)}</th><td><code>{escape(str(v))}</code></td></tr>"
+            for k, v in sorted(payload.items())
+        )
+        inner = f"""<h1>LCU info</h1>
+<p>LCU is the League Client API on <strong>127.0.0.1</strong> only; port comes from lockfile. Password is never shown.</p>
+<table>{rows}</table>"""
+    html = f"""<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>LCU info</title>
+<style>body{{font-family:system-ui,Segoe UI,sans-serif;margin:24px;background:#f4f4f4;color:#111}}
+table{{border-collapse:collapse;background:#fff;max-width:900px}} th,td{{border:1px solid #ccc;padding:10px;text-align:left}}
+th{{width:200px;background:#eee}} code{{word-break:break-all}}</style></head><body>
+{inner}
+<p style="margin-top:20px"><a href="/api/lcu/info">Same data as JSON</a>
+ · <a href="/api/lcu/info?format=html">This page</a></p>
+</body></html>"""
+    return Response(html, status=http_status, mimetype="text/html; charset=utf-8")
+
+
+@app.errorhandler(Exception)
+def handle_err(e):
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(e, HTTPException):
+        return jsonify({"ok": False, "error": e.description or str(e), "code": e.code}), e.code
+    logger.exception("未处理异常: %s", e)
+    return fail(str(e) or "服务器内部错误", code="internal", status=500)
+
+
+@app.get("/api/ping")
+def ping():
+    """不访问数据库，用于确认 Flask 已监听。"""
+    return ok({"msg": "pong"})
+
+
+@app.get("/api/health")
+def health():
+    try:
+        with get_conn(DB_PATH) as conn:
+            n = count_battles(conn)
+        return ok({"database": str(DB_PATH), "battles": n})
+    except Exception as e:
+        logger.exception("health DB 失败")
+        return jsonify({"ok": False, "error": str(e), "database": str(DB_PATH)}), 503
+
+
+@app.post("/api/users")
+def api_create_user():
+    """绑定召唤师：需本机 LCU 可用；提交游戏内昵称（国服）。"""
+    payload = request.get_json(silent=True) or {}
+    display_name = (payload.get("display_name") or "").strip()
+    summoner_name = (payload.get("summoner_name") or "").strip()
+    region = (payload.get("region") or "").strip() or None
+    lane = (payload.get("favorite_lane") or "").strip() or None
+    if not summoner_name:
+        return fail("缺少 summoner_name", code="validation")
+    if not display_name:
+        display_name = summoner_name
+
+    try:
+        res = bind_summoner_lcu(DB_PATH, SETTINGS, display_name=display_name, summoner_name=summoner_name, region=region, favorite_lane=lane)
+    except Exception as e:
+        logger.warning("绑定失败: %s", e)
+        return fail(f"LCU 调用失败: {e}", code="lcu", status=502)
+
+    if not res.get("ok"):
+        return fail(res.get("error", "绑定失败"), code="bind")
+    return ok(res)
+
+
+@app.get("/api/users")
+def api_list_users():
+    with get_conn(DB_PATH) as conn:
+        rows = list_users(conn)
+    return ok(rows)
+
+
+@app.get("/api/users/<int:user_id>")
+def api_one_user(user_id: int):
+    with get_conn(DB_PATH) as conn:
+        u = get_user(conn, user_id)
+    if not u:
+        return fail("用户不存在", code="not_found", status=404)
+    return ok(u)
+
+
+@app.get("/api/users/lookup")
+def api_users_lookup():
+    """用游戏内 Riot ID（gameName + tagLine）反查本库 user_id 与整行记录。"""
+    gn, tl = _game_tag_from_query()
+    if not gn or not tl:
+        return fail(
+            "请提供 query：game_name + tag_line，或 riot_id（示例：riot_id=peacebishop%2375152）",
+            code="validation",
+        )
+    with get_conn(DB_PATH) as conn:
+        u = get_user_by_game_tag(conn, gn, tl)
+    if not u:
+        return fail(
+            "库中无此游戏名+标签；请先绑定或执行「同步当前召唤师」。",
+            code="not_found",
+            status=404,
+        )
+    rid = f'{u.get("game_name") or gn}#{u.get("tag_line") or tl}'
+    return ok({"riot_id": rid, "user_id": u["id"], "user": u})
+
+
+@app.get("/api/users/stats")
+def api_user_stats_by_riot():
+    """个人统计：query 使用 game_name + tag_line 或 riot_id（无需知道 user_id）。"""
+    gn, tl = _game_tag_from_query()
+    if not gn or not tl:
+        return fail(
+            "请提供 game_name + tag_line，或 riot_id（与客户端展示一致，如 peacebishop#75152）",
+            code="validation",
+        )
+    with get_conn(DB_PATH) as conn:
+        u = get_user_by_game_tag(conn, gn, tl)
+    if not u:
+        return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
+    data = analysis.personal_stats(DB_PATH, int(u["id"]))
+    return ok(data)
+
+
+@app.get("/api/users/heroes")
+def api_user_heroes_by_riot():
+    """英雄统计：同上，query 参数。"""
+    gn, tl = _game_tag_from_query()
+    if not gn or not tl:
+        return fail(
+            "请提供 game_name + tag_line，或 riot_id（与客户端展示一致）",
+            code="validation",
+        )
+    min_games = int(request.args.get("min_games") or 3)
+    with get_conn(DB_PATH) as conn:
+        u = get_user_by_game_tag(conn, gn, tl)
+    if not u:
+        return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
+    data = analysis.hero_stats(DB_PATH, int(u["id"]), min_games=min_games)
+    return ok(data)
+
+
+def _lcu_info_payload():
+    """Build dict for /api/lcu/info or HTML page."""
+    lcu_cfg = SETTINGS.get("lcu") or {}
+    configured = (lcu_cfg.get("lockfile_path") or "").strip()
+    info = read_lcu_connection_info(configured or None)
+    return {
+        "explain": "LCU is local 127.0.0.1 HTTPS. LeagueAkari reads LeagueClientUx.exe cmdline (--app-port, --remoting-auth-token); lockfile is optional.",
+        "lockfile_configured": configured or "(empty = try process scan first)",
+        **info,
+    }
+
+
+@app.get("/lcu-info")
+def lcu_info_browser_page():
+    """
+    Same as /api/lcu/info?format=html but path has no /api/ — some extensions block /api/* and show a blank tab.
+    """
+    try:
+        return _lcu_info_html_page(_lcu_info_payload(), None, 200)
+    except FileNotFoundError as e:
+        return _lcu_info_html_page(None, str(e), 503)
+    except Exception as e:
+        logger.warning("LCU info HTML failed: %s", e)
+        return _lcu_info_html_page(None, str(e), 502)
+
+
+@app.get("/api/lcu/info")
+def api_lcu_info():
+    """JSON by default; add ?format=html for a normal web page."""
+    want_html = request.args.get("format", "").lower() in ("html", "1", "true")
+    try:
+        payload = _lcu_info_payload()
+        if want_html:
+            return _lcu_info_html_page(payload, None, 200)
+        return ok(payload)
+    except FileNotFoundError as e:
+        if want_html:
+            return _lcu_info_html_page(None, str(e), 503)
+        return fail(str(e), code="lcu_lockfile", status=503)
+    except Exception as e:
+        logger.warning("LCU info failed: %s", e)
+        if want_html:
+            return _lcu_info_html_page(None, str(e), 502)
+        return fail(str(e), code="lcu", status=502)
+
+
+@app.get("/api/lcu/preview")
+def api_lcu_preview():
+    """
+    仅读取 LCU，不入库：返回当前登录召唤师 + 战绩列表首页摘要。
+    用于确认客户端已连通且能拉到对局记录（无需先绑定数据库用户）。
+    """
+    lcu_cfg = SETTINGS.get("lcu") or {}
+    try:
+        client = LcuClient(
+            lockfile_path=lcu_cfg.get("lockfile_path") or None,
+            timeout=float(lcu_cfg.get("timeout_seconds") or 15),
+            verify_ssl=bool(lcu_cfg.get("verify_ssl")),
+        )
+        summoner = client.get_current_summoner()
+        puuid = summoner.get("puuid")
+        if not puuid:
+            return fail("LCU 返回的召唤师信息缺少 puuid", code="lcu", status=502)
+        beg = int(request.args.get("beg") or 0)
+        cnt = min(max(int(request.args.get("count") or 20), 1), 50)
+        end = beg + cnt - 1
+        mh = client.get_match_history_page(puuid, beg, end)
+        games_wrap = (mh or {}).get("games") or {}
+        raw_games = games_wrap.get("games") or []
+        lite = []
+        for g in raw_games:
+            lite.append(
+                {
+                    "gameId": g.get("gameId"),
+                    "gameCreation": g.get("gameCreation"),
+                    "queueId": g.get("queueId"),
+                    "gameMode": g.get("gameMode"),
+                    "mapId": g.get("mapId"),
+                }
+            )
+        return ok(
+            {
+                "summoner": {
+                    "displayName": summoner.get("displayName"),
+                    "gameName": summoner.get("gameName"),
+                    "tagLine": summoner.get("tagLine"),
+                    "puuid": puuid,
+                },
+                "begIndex": beg,
+                "endIndex": end,
+                "returned_count": len(lite),
+                "games": lite,
+            }
+        )
+    except Exception as e:
+        logger.warning("LCU preview 失败: %s", e)
+        return fail(f"LCU 不可用: {e}", code="lcu", status=502)
+
+
+@app.get("/api/lcu/preview-pagination")
+def api_lcu_preview_pagination():
+    """
+    对比同一 puuid 下 begIndex=0 与 begIndex=page_size 的两页摘要 gameId，
+    用于验证客户端是否真正支持分页（若两页 gameId 集合相同则为重复页）。
+    """
+    lcu_cfg = SETTINGS.get("lcu") or {}
+    sync_cfg = SETTINGS.get("sync") or {}
+    page_size = min(max(int(request.args.get("page_size") or sync_cfg.get("page_size") or 20), 5), 50)
+    try:
+        client = LcuClient(
+            lockfile_path=lcu_cfg.get("lockfile_path") or None,
+            timeout=float(lcu_cfg.get("timeout_seconds") or 15),
+            verify_ssl=bool(lcu_cfg.get("verify_ssl")),
+        )
+        summoner = client.get_current_summoner()
+        puuid = summoner.get("puuid")
+        if not puuid:
+            return fail("LCU 返回的召唤师信息缺少 puuid", code="lcu", status=502)
+
+        def lite_ids(beg: int) -> list[int]:
+            end = beg + page_size - 1
+            mh = client.get_match_history_page(puuid, beg, end)
+            raw = ((mh or {}).get("games") or {}).get("games") or []
+            out: list[int] = []
+            for g in raw:
+                gid = int(g.get("gameId") or 0)
+                if gid:
+                    out.append(gid)
+            return out
+
+        first = lite_ids(0)
+        second = lite_ids(page_size)
+        set_a, set_b = set(first), set(second)
+        return ok(
+            {
+                "puuid": puuid,
+                "page_size": page_size,
+                "first_page_beg_end": [0, page_size - 1],
+                "second_page_beg_end": [page_size, page_size * 2 - 1],
+                "first_game_ids": first,
+                "second_game_ids": second,
+                "sets_identical": set_a == set_b and len(first) > 0,
+                "second_is_subset_of_first": set_b <= set_a and len(second) > 0,
+                "interpretation": (
+                    "若 sets_identical 或 second_is_subset_of_first 为 true，说明增大 begIndex 仍得到已出现过的对局，"
+                    "同步时多页会持续重复计数；请增大 sync.page_size 单次多拉，或使用其它数据源。"
+                ),
+            }
+        )
+    except Exception as e:
+        logger.warning("LCU preview-pagination 失败: %s", e)
+        return fail(f"LCU 不可用: {e}", code="lcu", status=502)
+
+
+def _is_reasonable_image_blob(blob: bytes) -> bool:
+    if len(blob) < 64:
+        return False
+    return blob[:8] == b"\x89PNG\r\n\x1a\n" or blob[:2] == b"\xff\xd8"
+
+
+def _champion_icon_cache_dir() -> Path | None:
+    """默认 database 同级 champion_icons/；可在 settings champion_icon_cache 中关闭或改路径。"""
+    cc = SETTINGS.get("champion_icon_cache") or {}
+    if cc.get("enabled") is False:
+        return None
+    custom = (cc.get("directory") or "").strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    return database_abs_path(SETTINGS).parent / "champion_icons"
+
+
+def _read_champion_icon_cache(cid: int) -> bytes | None:
+    base = _champion_icon_cache_dir()
+    if base is None:
+        return None
+    path = base / f"{cid}.png"
+    try:
+        if not path.is_file():
+            return None
+        data = path.read_bytes()
+        if not _is_reasonable_image_blob(data):
+            return None
+        return data
+    except OSError:
+        return None
+
+
+def _save_champion_icon_cache(cid: int, blob: bytes) -> None:
+    if not _is_reasonable_image_blob(blob):
+        return
+    base = _champion_icon_cache_dir()
+    if base is None:
+        return
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        target = base / f"{cid}.png"
+        tmp = base / f".{cid}.png.tmp"
+        tmp.write_bytes(blob)
+        tmp.replace(target)
+    except OSError as e:
+        logger.debug("英雄头像缓存写入失败 cid=%s: %s", cid, e)
+
+
+def _parse_champion_icon_norm(norm: str) -> int | None:
+    m = re.fullmatch(r"v1/champion-icons/(\d+)\.png", norm.replace("\\", "/").strip("/"), flags=re.I)
+    return int(m.group(1)) if m else None
+
+
+def _parse_champion_icon_id(cid_raw: str) -> int | None:
+    """接受 '157'、'157.png'（兼容旧前端 URL）。"""
+    raw = (cid_raw or "").strip()
+    if len(raw) > 40:
+        return None
+    if raw.lower().endswith(".png"):
+        raw = raw[:-4].strip()
+    try:
+        v = int(raw)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def _champion_icon_cdn_response_for_norm(norm: str):
+    """仅匹配 LeagueAkari 路径 v1/champion-icons/<id>.png。"""
+    cid = _parse_champion_icon_norm(norm)
+    if cid is None:
+        return None
+    champ_dir = database_abs_path(SETTINGS).parent
+    keys = load_or_fetch_icon_key_map(champ_dir)
+    return _champion_icon_from_cdn(cid, keys)
+
+
+def _serve_lcu_game_data_asset(norm: str):
+    """
+    拉取 /lol-game-data/assets/{norm}；LCU 不可用或非 200 时，英雄头像走 CDN（与 Akari 路径一致）。
+    英雄头像命中本地缓存则直接返回（首次从 LCU/CDN 写入 champion_icons/）。
+    norm 须已校验：以 v1/ 开头、无遍历。
+    """
+    icon_cid = _parse_champion_icon_norm(norm)
+    if icon_cid is not None:
+        cached = _read_champion_icon_cache(icon_cid)
+        if cached is not None:
+            return Response(
+                cached,
+                status=200,
+                mimetype="image/png",
+                headers={"Cache-Control": "public, max-age=604800"},
+            )
+
+    lcu_cfg = SETTINGS.get("lcu") or {}
+    try:
+        client = LcuClient(
+            lockfile_path=lcu_cfg.get("lockfile_path") or None,
+            timeout=float(lcu_cfg.get("timeout_seconds") or 25),
+            verify_ssl=bool(lcu_cfg.get("verify_ssl")),
+        )
+        r = client.get_asset(f"/lol-game-data/assets/{norm}")
+        if r.status_code == 200 and r.content:
+            body = r.content
+            if icon_cid is not None and _is_reasonable_image_blob(body):
+                _save_champion_icon_cache(icon_cid, body)
+            ct = (r.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip()
+            return Response(body, status=200, mimetype=ct)
+        fb = _champion_icon_cdn_response_for_norm(norm)
+        if fb is not None:
+            return fb
+        ct = (r.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip()
+        return Response(r.content or b"", status=r.status_code, mimetype=ct)
+    except FileNotFoundError as e:
+        logger.info("LCU 资源代理：客户端未就绪 — %s", e)
+        fb = _champion_icon_cdn_response_for_norm(norm)
+        if fb is not None:
+            return fb
+        return fail("LCU 不可用（请先启动并登录英雄联盟客户端）", code="lcu", status=503)
+    except Exception as e:
+        logger.warning("LCU game-data 代理失败: %s", e)
+        fb = _champion_icon_cdn_response_for_norm(norm)
+        if fb is not None:
+            return fb
+        return fail(f"LCU 资源获取失败: {e}", code="lcu", status=502)
+
+
+def _champion_icon_from_cdn(cid: int, keys: dict[int, str]) -> Response:
+    """服务端拉取 CDN 图片再返回，避免 <img> 对 302 / 路由后缀兼容性差。"""
+    candidates: list[str] = []
+    ik = keys.get(cid)
+    if ik:
+        u = ddragon_champion_icon_url(cid, ik)
+        if u:
+            candidates.append(u)
+    candidates.append(communitydragon_champion_icon_url(cid))
+
+    for url in candidates:
+        try:
+            r = requests.get(url, timeout=18)
+            if r.status_code != 200 or not r.content or len(r.content) < 64:
+                continue
+            blob = r.content
+            if blob[:8] != b"\x89PNG\r\n\x1a\n" and blob[:2] != b"\xff\xd8":
+                continue
+            ct = (r.headers.get("Content-Type") or "image/png").split(";")[0].strip()
+            if "image" not in ct.lower() and "octet-stream" not in ct.lower():
+                ct = "image/png"
+            _save_champion_icon_cache(cid, blob)
+            return Response(
+                blob,
+                status=200,
+                mimetype=ct,
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        except Exception as e:
+            logger.debug("英雄图标 CDN 失败 %s: %s", url, e)
+
+    return fail(
+        "无法加载头像：请启动英雄联盟客户端，或检查网络能否访问 Data Dragon / Community Dragon",
+        code="icon_unavailable",
+        status=502,
+    )
+
+
+@app.get("/api/champion-icon/<cid>")
+def api_champion_icon(cid: str):
+    """
+    兼容旧链接；逻辑与 LeagueAkari 一致，委托给 /api/lcu/game-data/assets/v1/champion-icons/<id>.png。
+    """
+    id_i = _parse_champion_icon_id(cid)
+    if id_i is None:
+        return fail("无效英雄 ID", code="validation", status=404)
+    return _serve_lcu_game_data_asset(f"v1/champion-icons/{id_i}.png")
+
+
+@app.get("/api/lcu/game-data/assets/<path:asset_path>")
+def api_lcu_game_data_asset(asset_path: str):
+    """
+    代理 LCU 游戏资源（与 LeagueAkari ChampionIcon 一致）：
+    GET /lol-game-data/assets/v1/champion-icons/<id>.png
+    前端使用：/api/lcu/game-data/assets/v1/champion-icons/157.png
+    需本机客户端已启动；限 v1/ 前缀以防路径遍历。
+    """
+    if ".." in asset_path or "\\" in asset_path or asset_path.startswith("/"):
+        return fail("非法资源路径", code="validation", status=400)
+    norm = asset_path.replace("\\", "/").strip("/")
+    if not norm.startswith("v1/"):
+        return fail("仅允许 lol-game-data/assets/v1/ 下的资源", code="forbidden", status=403)
+    if len(norm) > 512:
+        return fail("路径过长", code="validation", status=400)
+
+    return _serve_lcu_game_data_asset(norm)
+
+
+@app.post("/api/sync/current")
+def api_sync_current():
+    """
+    绑定当前 LCU 登录账号并立即同步战绩（客户端需已打开并登录）。
+    body 可选：display_name, party_only（默认读配置，单人统计建议 false）, max_games, favorite_lane, region
+    """
+    payload = request.get_json(silent=True) or {}
+    party_only = payload.get("party_only")
+    if party_only is None:
+        party_only = bool((SETTINGS.get("sync") or {}).get("party_only", True))
+    else:
+        party_only = bool(party_only)
+    max_games = payload.get("max_games")
+    max_games_i = int(max_games) if max_games is not None else None
+    dn = (payload.get("display_name") or "").strip() or None
+    lane = (payload.get("favorite_lane") or "").strip() or None
+    reg = (payload.get("region") or "").strip() or None
+
+    try:
+        bind_res = bind_current_summoner_lcu(
+            DB_PATH,
+            SETTINGS,
+            display_name=dn,
+            favorite_lane=lane,
+            region=reg,
+        )
+    except Exception as e:
+        logger.warning("绑定当前召唤师失败: %s", e)
+        return fail(f"LCU 调用失败: {e}", code="lcu", status=502)
+    if not bind_res.get("ok"):
+        return fail(bind_res.get("error", "绑定失败"), code="bind")
+
+    try:
+        sync_res = sync_user_matches(
+            DB_PATH,
+            SETTINGS,
+            bind_res["puuid"],
+            max_games=max_games_i,
+            party_only=party_only,
+        )
+    except Exception as e:
+        logger.warning("同步失败: %s", e)
+        return fail(f"同步失败: {e}", code="sync", status=502)
+
+    return ok({"bind": bind_res, "sync": sync_res})
+
+
+@app.post("/api/sync")
+def api_sync():
+    """触发战绩同步：默认同步所有已绑定账号（逐个 puuid）。body 可传 party_only:false 拉取全部对局。"""
+    payload = request.get_json(silent=True) or {}
+    uid = payload.get("user_id")
+    max_games = payload.get("max_games")
+    party_only = payload.get("party_only")
+    if party_only is None:
+        party_only = bool((SETTINGS.get("sync") or {}).get("party_only", True))
+    else:
+        party_only = bool(party_only)
+
+    with get_conn(DB_PATH) as conn:
+        users = list_users(conn)
+    if not users:
+        return fail("请先绑定至少一名好友账号", code="validation")
+
+    targets = users
+    if uid is not None:
+        targets = [u for u in users if int(u["id"]) == int(uid)]
+        if not targets:
+            return fail("指定的 user_id 不存在", code="not_found", status=404)
+    else:
+        gn, tl = _game_tag_from_payload(payload)
+        if gn and tl:
+            with get_conn(DB_PATH) as conn:
+                u = get_user_by_game_tag(conn, gn, tl)
+            if not u:
+                return fail(
+                    "未找到该游戏名+标签；请确认已绑定（与客户端 Riot ID 一致）",
+                    code="not_found",
+                    status=404,
+                )
+            targets = [u]
+
+    results = []
+    max_games_i = int(max_games) if max_games is not None else None
+
+    for u in targets:
+        try:
+            r = sync_user_matches(DB_PATH, SETTINGS, u["puuid"], max_games=max_games_i, party_only=party_only)
+            r["display_name"] = u["display_name"]
+            results.append(r)
+        except Exception as e:
+            logger.warning("同步用户 %s 失败: %s", u["id"], e)
+            results.append({"ok": False, "display_name": u["display_name"], "error": str(e)})
+
+    return ok({"results": results})
+
+
+@app.get("/api/users/<int:user_id>/stats")
+def api_user_stats(user_id: int):
+    data = analysis.personal_stats(DB_PATH, user_id)
+    return ok(data)
+
+
+@app.get("/api/rankings")
+def api_rankings():
+    kind = (request.args.get("kind") or "winrate").lower()
+    if kind not in ("winrate", "mvp", "kda"):
+        kind = "winrate"
+    limit = int(request.args.get("limit") or 20)
+    data = analysis.rankings(DB_PATH, kind=kind, limit=limit)
+    return ok(data)
+
+
+@app.get("/api/users/<int:user_id>/heroes")
+def api_user_heroes(user_id: int):
+    min_games = int(request.args.get("min_games") or 3)
+    data = analysis.hero_stats(DB_PATH, user_id, min_games=min_games)
+    return ok(data)
+
+
+@app.get("/api/party-stats")
+def api_party():
+    min_games = int(request.args.get("min_games") or 5)
+    data = analysis.party_stats(DB_PATH, min_games=min_games)
+    return ok(data)
+
+
+@app.get("/api/overview")
+def api_overview():
+    data = analysis.overview(DB_PATH)
+    fun = analysis.fun_extremes(DB_PATH)
+    data["fun"] = fun
+    return ok(data)
+
+
+@app.get("/api/battles")
+def api_battles():
+    page = max(int(request.args.get("page") or 1), 1)
+    limit = min(max(int(request.args.get("limit") or 30), 1), 200)
+    offset = (page - 1) * limit
+    with get_conn(DB_PATH) as conn:
+        rows = query_battles_page(conn, limit=limit, offset=offset)
+        total = count_battles(conn)
+    return ok({"page": page, "limit": limit, "total": total, "items": rows})
+
+
+@app.get("/api/games/<int:game_id>/details")
+def api_game_details(game_id: int):
+    """单局：battle 摘要 + 已保存的 10 人明细（同步时从 LCU get_game 抽取的字段）。"""
+    with get_conn(DB_PATH) as conn:
+        b = get_battle_by_game_id(conn, game_id)
+        if not b:
+            return fail("未找到该局；请先同步且确认 game_id 为 LCU 对局编号", code="not_found", status=404)
+        parts = list_battle_details(conn, int(b["id"]))
+    return ok({"battle": b, "participants": parts, "note": "非 LCU 原始 JSON 全量，仅为入库字段。"})
+
+
+_EXPORT_DETAIL_SQL = """
+SELECT b.game_id AS lcu_game_id, b.game_creation, b.queue_id, b.game_mode, b.map_id,
+       b.game_duration, b.platform_id,
+       d.puuid, d.user_row_id, d.summoner_display, d.champion_id, d.champion_name,
+       d.team_id, d.lane_cn, d.kills, d.deaths, d.assists, d.gold_earned, d.cs, d.win,
+       d.vision_score, d.total_damage, d.total_player_score, d.total_score_rank,
+       d.team_kills, d.kill_participation, d.is_mvp_approx
+FROM battle_detail d
+JOIN battle b ON b.id = d.battle_id
+ORDER BY b.game_creation DESC, d.team_id, d.champion_id
+"""
+
+
+@app.get("/api/export/battle-details.csv")
+def export_battle_details_csv():
+    """导出全部已入库对局明细为 CSV（UTF-8 BOM，便于 Excel 打开）。"""
+
+    def gen():
+        yield "\ufeff"
+        with get_conn(DB_PATH) as conn:
+            cur = conn.execute(_EXPORT_DETAIL_SQL)
+            header = [c[0] for c in cur.description]
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(header)
+            yield buf.getvalue()
+            for row in cur:
+                buf.seek(0)
+                buf.truncate(0)
+                w.writerow(list(row))
+                yield buf.getvalue()
+
+    return Response(
+        gen(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="battle-details.csv"'},
+    )
+
+
+@app.get("/api/export/battle-details.json")
+def export_battle_details_json():
+    """导出同上数据为 JSON 数组（数据量大时占用内存）。"""
+    with get_conn(DB_PATH) as conn:
+        cur = conn.execute(_EXPORT_DETAIL_SQL)
+        cols = [c[0] for c in cur.description]
+        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+    body = json.dumps(rows, ensure_ascii=False, indent=2)
+    return Response(
+        body,
+        mimetype="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="battle-details.json"'},
+    )
+
+
+if __name__ == "__main__":
+    import os
+
+    port = int(os.environ.get("FLASK_PORT", DEFAULT_PORT))
+    use_reloader = os.environ.get("FLASK_USE_RELOADER", "true").lower() in ("1", "true", "yes")
+    logger.info("Flask 监听 http://127.0.0.1:%s （Windows 勿用 5000，易被系统占用）", port)
+    app.run(host="127.0.0.1", port=port, debug=True, use_reloader=use_reloader)
+

@@ -1,0 +1,30 @@
+{
+  "database_path": "database/lol_stats.db",
+  "lcu": {
+    "lockfile_path": "",
+    "timeout_seconds": 15,
+    "verify_ssl": false
+  },
+  "sgp": {
+    "enabled": false,
+    "auto_sgp_server_from_lcu": true,
+    "default_sgp_server_id": "TENCENT_CQ100",
+    "league_servers_json_path": "",
+    "entitlement_token": "",
+    "auto_entitlement_from_lcu": true,
+    "verify_ssl": false,
+    "page_count": 100,
+    "league_session_token": "",
+    "servers": {}
+  },
+  "champion_icon_cache": {
+    "enabled": true,
+    "directory": ""
+  },
+  "sync": {
+    "page_size": 20,
+    "party_min_bound_players": 2,
+    "max_games_per_sync": 500,
+    "party_only": true
+  }
+}
