@@ -56,5 +56,7 @@ yarn-error.log*
 *.swp
 *.swo
 
+# 废弃的旧目录（与仓库根 frontend 重复；勿再提交）
 lol_data/
+
 *-main/
