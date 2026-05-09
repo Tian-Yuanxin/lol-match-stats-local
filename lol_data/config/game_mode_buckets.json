@@ -1,0 +1,33 @@
+{
+  "default_bucket": "other",
+  "map_id_to_bucket": {
+    "11": "sr_like",
+    "12": "aram_like",
+    "30": "arena_like"
+  },
+  "queue_id_to_bucket": {
+    "420": "sr_like",
+    "430": "sr_like",
+    "440": "sr_like",
+    "450": "aram_like",
+    "1700": "arena_like",
+    "1710": "arena_like",
+    "2400": "aram_like"
+  },
+  "game_mode_to_bucket": {
+    "CLASSIC": "sr_like",
+    "CHERRY": "arena_like",
+    "KIWI": "aram_like"
+  },
+  "queue_display_names": {
+    "420": "召唤师峡谷·排位单双",
+    "430": "召唤师峡谷·排位灵活",
+    "440": "召唤师峡谷·匹配",
+    "450": "极地大乱斗",
+    "1700": "斗魂竞技场",
+    "1710": "斗魂竞技场(大厅)",
+    "2400": "嚎哭深渊·娱乐队列",
+    "400": "召唤师峡谷·自定义",
+    "490": "极速模式"
+  }
+}

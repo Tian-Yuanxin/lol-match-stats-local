@@ -5,6 +5,10 @@
       头像优先使用本机客户端（LCU）；未登录时自动使用 Data Dragon / Community Dragon，中文名仍来自本地战绩与英雄缓存。
     </p>
     <div class="card grid">
+      <label>玩法筛选</label>
+      <select v-model="mode">
+        <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
+      </select>
       <label>玩家（游戏名#标签）</label>
       <select v-model="selection">
         <option disabled value="">请选择</option>
@@ -32,7 +36,11 @@
           <ChampionIcon :champion-id="h.champion_id" :champion-name="h.champion_name" :size="44" />
           <div class="hero-chip-meta">
             <span class="hero-chip-name">{{ h.champion_name }}</span>
-            <span class="muted">{{ h.games }}场 · {{ h.win_rate }}%</span>
+            <span class="muted"
+              >{{ h.games }}场 · {{ h.win_rate }}%
+              <template v-if="h.avg_total_damage != null"> · 均伤 {{ h.avg_total_damage }}</template>
+              <template v-if="h.avg_cspm != null"> · CSPM {{ h.avg_cspm }}</template></span
+            >
           </div>
         </div>
       </div>
@@ -41,11 +49,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import * as echarts from 'echarts'
-import { listUsers, userHeroes } from '../api/http'
+import { listUsers, userHeroes, MODE_OPTIONS } from '../api/http'
 import ChampionIcon from '../components/ChampionIcon.vue'
 
+const mode = ref('all')
 const users = ref([])
 const selection = ref('')
 const best = ref(null)
@@ -76,7 +85,7 @@ async function load() {
   if (v.startsWith('riot:')) q = { riot_id: v.slice(5) }
   else if (v.startsWith('id:')) q = Number(v.slice(3))
   else return
-  const res = await userHeroes(q, minG)
+  const res = await userHeroes(q, minG, { mode: mode.value })
   if (!res.ok) return
   const d = res.data || {}
   best.value = d.best
@@ -103,6 +112,10 @@ async function load() {
 function onResize() {
   chart && chart.resize()
 }
+
+watch(mode, () => {
+  if (selection.value) load()
+})
 
 onMounted(() => {
   refreshUsers()

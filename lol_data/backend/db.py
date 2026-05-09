@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -278,6 +279,36 @@ def query_battles_page(conn: sqlite3.Connection, limit: int = 50, offset: int = 
 
 def count_battles(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COUNT(*) FROM battle").fetchone()[0])
+
+
+def load_champions_zh_cn_from_disk(db_path: Path) -> dict[int, str]:
+    """读取 database/champions_zh_CN.json（与入库用英雄表同级目录）。"""
+    p = db_path.parent / "champions_zh_CN.json"
+    if not p.is_file():
+        return {}
+    with open(p, encoding="utf-8") as f:
+        raw = json.load(f)
+    return {int(k): str(v) for k, v in raw.items()}
+
+
+def backfill_battle_detail_champion_names(conn: sqlite3.Connection, id_to_name: dict[int, str]) -> int:
+    """
+    按 champion_id 将 battle_detail.champion_name 更新为 id_to_name 中的标准中文名。
+    仅更新当前名称不一致的行；返回变更行数。
+    """
+    total = 0
+    for cid, zh in id_to_name.items():
+        cur = conn.execute(
+            """
+            UPDATE battle_detail
+            SET champion_name = ?
+            WHERE champion_id = ?
+              AND IFNULL(champion_name, '') != ?
+            """,
+            (zh, cid, zh),
+        )
+        total += cur.rowcount
+    return total
 
 
 def delete_all_data(conn: sqlite3.Connection) -> None:

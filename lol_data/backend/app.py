@@ -17,6 +17,7 @@ from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 
 import analysis
+import game_modes
 from champions import (
     communitydragon_champion_icon_url,
     ddragon_champion_icon_url,
@@ -111,6 +112,10 @@ def _game_tag_from_payload(payload: dict) -> tuple[str, str]:
 
 def fail(message: str, code: str = "error", status: int = 400):
     return jsonify({"ok": False, "error": message, "code": code}), status
+
+
+def _mode_query_param() -> str:
+    return game_modes.normalize_mode_arg(request.args.get("mode"))
 
 
 def _lcu_info_html_page(payload: dict | None, error: str | None, http_status: int = 200) -> Response:
@@ -240,7 +245,27 @@ def api_user_stats_by_riot():
         u = get_user_by_game_tag(conn, gn, tl)
     if not u:
         return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
-    data = analysis.personal_stats(DB_PATH, int(u["id"]))
+    data = analysis.personal_stats(DB_PATH, int(u["id"]), mode_bucket=_mode_query_param())
+    return ok(data)
+
+
+@app.get("/api/users/trends")
+def api_user_trends_by_riot():
+    """滑动窗口胜率、连胜连败；query：riot_id 或 game_name+tag_line，mode，window"""
+    gn, tl = _game_tag_from_query()
+    if not gn or not tl:
+        return fail(
+            "请提供 game_name + tag_line，或 riot_id",
+            code="validation",
+        )
+    window = int(request.args.get("window") or 20)
+    with get_conn(DB_PATH) as conn:
+        u = get_user_by_game_tag(conn, gn, tl)
+    if not u:
+        return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
+    data = analysis.personal_trends(
+        DB_PATH, int(u["id"]), mode_bucket=_mode_query_param(), window=window
+    )
     return ok(data)
 
 
@@ -258,8 +283,16 @@ def api_user_heroes_by_riot():
         u = get_user_by_game_tag(conn, gn, tl)
     if not u:
         return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
-    data = analysis.hero_stats(DB_PATH, int(u["id"]), min_games=min_games)
+    data = analysis.hero_stats(
+        DB_PATH, int(u["id"]), min_games=min_games, mode_bucket=_mode_query_param()
+    )
     return ok(data)
+
+
+@app.get("/api/meta/game-modes")
+def api_meta_game_modes():
+    """玩法大类说明与 bucket 列表（供前端筛选）。"""
+    return ok(game_modes.meta_response())
 
 
 def _lcu_info_payload():
@@ -711,7 +744,33 @@ def api_sync():
 
 @app.get("/api/users/<int:user_id>/stats")
 def api_user_stats(user_id: int):
-    data = analysis.personal_stats(DB_PATH, user_id)
+    data = analysis.personal_stats(DB_PATH, user_id, mode_bucket=_mode_query_param())
+    return ok(data)
+
+
+@app.get("/api/users/<int:user_id>/trends")
+def api_user_trends(user_id: int):
+    window = int(request.args.get("window") or 20)
+    data = analysis.personal_trends(
+        DB_PATH, user_id, mode_bucket=_mode_query_param(), window=window
+    )
+    return ok(data)
+
+
+@app.get("/api/stats/duo")
+def api_stats_duo():
+    """同队双排统计；默认 mode=sr_like。query：user_a user_b 为 user.id"""
+    try:
+        ua = int(request.args.get("user_a") or request.args.get("user_id_a") or 0)
+        ub = int(request.args.get("user_b") or request.args.get("user_id_b") or 0)
+    except ValueError:
+        return fail("user_a / user_b 无效", code="validation")
+    if ua <= 0 or ub <= 0:
+        return fail("请提供 user_a 与 user_b（绑定用户的数字 id）", code="validation")
+    mode = game_modes.normalize_mode_arg(request.args.get("mode") or "sr_like")
+    data = analysis.duo_same_team_stats(DB_PATH, ua, ub, mode_bucket=mode)
+    if not data.pop("ok", True):
+        return fail(str(data.get("error") or "失败"), code="validation")
     return ok(data)
 
 
@@ -721,28 +780,31 @@ def api_rankings():
     if kind not in ("winrate", "mvp", "kda"):
         kind = "winrate"
     limit = int(request.args.get("limit") or 20)
-    data = analysis.rankings(DB_PATH, kind=kind, limit=limit)
+    data = analysis.rankings(DB_PATH, kind=kind, limit=limit, mode_bucket=_mode_query_param())
     return ok(data)
 
 
 @app.get("/api/users/<int:user_id>/heroes")
 def api_user_heroes(user_id: int):
     min_games = int(request.args.get("min_games") or 3)
-    data = analysis.hero_stats(DB_PATH, user_id, min_games=min_games)
+    data = analysis.hero_stats(
+        DB_PATH, user_id, min_games=min_games, mode_bucket=_mode_query_param()
+    )
     return ok(data)
 
 
 @app.get("/api/party-stats")
 def api_party():
     min_games = int(request.args.get("min_games") or 5)
-    data = analysis.party_stats(DB_PATH, min_games=min_games)
+    data = analysis.party_stats(DB_PATH, min_games=min_games, mode_bucket=_mode_query_param())
     return ok(data)
 
 
 @app.get("/api/overview")
 def api_overview():
-    data = analysis.overview(DB_PATH)
-    fun = analysis.fun_extremes(DB_PATH)
+    mode = _mode_query_param()
+    data = analysis.overview(DB_PATH, mode_bucket=mode)
+    fun = analysis.fun_extremes(DB_PATH, mode_bucket=mode)
     data["fun"] = fun
     return ok(data)
 

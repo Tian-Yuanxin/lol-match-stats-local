@@ -2,12 +2,20 @@
   <div>
     <h1>数据总览</h1>
     <p class="muted">数据来源为本机英雄联盟客户端 LCU，请先登录客户端后再同步。</p>
+    <div class="card grid">
+      <label>玩法筛选</label>
+      <select v-model="mode" @change="load">
+        <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
+      </select>
+      <button type="button" @click="load">刷新</button>
+    </div>
     <div v-if="err" class="card muted">{{ err }}</div>
     <div v-else class="grid cols-2">
       <div class="card">
         <div>数据库中对局数：<strong>{{ overview.total_battles_in_db ?? '—' }}</strong></div>
-        <div class="muted">开黑对局数（去重）：{{ overview.bound_party_battles ?? 0 }}</div>
+        <div class="muted">开黑对局数（去重，当前口径）：{{ overview.bound_party_battles ?? 0 }}</div>
         <div>整体胜率：<strong>{{ overview.overall_win_rate ?? 0 }}%</strong></div>
+        <div class="muted">口径：{{ overview.mode_label || mode }}</div>
       </div>
       <div class="card">
         <h2>趣味榜</h2>
@@ -27,8 +35,9 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import * as echarts from 'echarts'
-import { getOverview } from '../api/http'
+import { getOverview, MODE_OPTIONS } from '../api/http'
 
+const mode = ref('all')
 const overview = ref({})
 const fun = ref({})
 const err = ref('')
@@ -38,7 +47,7 @@ let chart
 async function load() {
   err.value = ''
   try {
-    const res = await getOverview()
+    const res = await getOverview({ mode: mode.value })
     if (!res.ok) throw new Error(res.error || '加载失败')
     const d = res.data || {}
     overview.value = d
