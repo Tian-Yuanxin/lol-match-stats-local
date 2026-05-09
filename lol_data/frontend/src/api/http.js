@@ -5,6 +5,33 @@ const http = axios.create({
   timeout: 120000
 })
 
+const STATS_INCLUDE_EPHEMERAL_KEY = 'lol_stats_include_ephemeral'
+
+/** 是否与 sessionStorage 同步「统计含会话缓存」勾选（各页共用） */
+export function statsIncludeEphemeralFromStorage() {
+  try {
+    return sessionStorage.getItem(STATS_INCLUDE_EPHEMERAL_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function statsIncludeEphemeralToStorage(on) {
+  try {
+    if (on) sessionStorage.setItem(STATS_INCLUDE_EPHEMERAL_KEY, '1')
+    else sessionStorage.removeItem(STATS_INCLUDE_EPHEMERAL_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 合并玩法等参数；若已勾选包含缓存则附带 include_ephemeral=true */
+export function statsQuery(extra = {}) {
+  const q = { ...extra }
+  if (statsIncludeEphemeralFromStorage()) q.include_ephemeral = true
+  return q
+}
+
 /** 与后端 game_modes.MODE_BUCKET_LABELS 一致，供下拉框使用 */
 export const MODE_OPTIONS = [
   { value: 'all', label: '全部' },

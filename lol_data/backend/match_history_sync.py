@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +23,13 @@ from db import (
     promote_battle_persistent,
 )
 from lcu_client import LcuClient
-from sgp_client import SgpClient
-from sgp_servers import load_league_servers_table, match_history_base_from_table
+from sgp_client import SgpClient, summoner_ledges_by_puuids
+from sgp_servers import (
+    common_base_from_table,
+    load_league_servers_table,
+    match_history_base_from_table,
+    resolve_sgp_server_input,
+)
 
 LANE_MAP = {
     "TOP": "上单",
@@ -185,6 +191,214 @@ def _sgp_summary_game_id(entry: dict[str, Any]) -> int | None:
         return None
 
 
+def _sgp_perk_flat_from_participant(p: dict[str, Any]) -> dict[str, Any]:
+    """SGP participant.perks → LCU stats 扁平符文字段（与 LeagueAkari data-mapper 一致）。"""
+    perks = p.get("perks") if isinstance(p.get("perks"), dict) else {}
+    styles = perks.get("styles") or []
+    out: dict[str, Any] = {}
+    if not isinstance(styles, list):
+        return out
+    for style in styles:
+        if not isinstance(style, dict):
+            continue
+        desc = str(style.get("description") or "").lower()
+        if desc == "primarystyle":
+            out["perkPrimaryStyle"] = style.get("style")
+        elif desc == "substyle":
+            out["perkSubStyle"] = style.get("style")
+    perk_index = 0
+    for style in styles:
+        if not isinstance(style, dict):
+            continue
+        selections = style.get("selections") or []
+        if not isinstance(selections, list):
+            continue
+        for sel in selections:
+            if not isinstance(sel, dict):
+                continue
+            key = f"perk{perk_index}"
+            out[key] = sel.get("perk")
+            out[f"{key}Var1"] = sel.get("var1")
+            out[f"{key}Var2"] = sel.get("var2")
+            out[f"{key}Var3"] = sel.get("var3")
+            perk_index += 1
+            if perk_index > 5:
+                return out
+    return out
+
+
+def _sgp_teams_to_lcu(teams: Any, participants: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    first_blood_tid: int | None = None
+    for p in participants:
+        if p.get("firstBloodKill"):
+            try:
+                first_blood_tid = int(p.get("teamId"))
+            except (TypeError, ValueError):
+                first_blood_tid = None
+            break
+    if not isinstance(teams, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for t in teams:
+        if not isinstance(t, dict):
+            continue
+        objs = t.get("objectives") if isinstance(t.get("objectives"), dict) else {}
+
+        def _obj(name: str) -> dict[str, Any]:
+            o = objs.get(name)
+            return o if isinstance(o, dict) else {}
+
+        baron = _obj("baron")
+        dragon = _obj("dragon")
+        inh = _obj("inhibitor")
+        tower = _obj("tower")
+        herald = _obj("riftHerald")
+        horde = _obj("horde")
+        tid = t.get("teamId")
+        try:
+            tid_i = int(tid) if tid is not None else -1
+        except (TypeError, ValueError):
+            tid_i = -1
+        out.append(
+            {
+                "teamId": tid,
+                "bans": t.get("bans") or [],
+                "baronKills": int(baron.get("kills") or 0),
+                "dragonKills": int(dragon.get("kills") or 0),
+                "firstBaron": bool(baron.get("first")),
+                "firstBlood": first_blood_tid is not None and tid_i == first_blood_tid,
+                "firstDargon": bool(dragon.get("first")),
+                "firstInhibitor": bool(inh.get("first")),
+                "firstTower": bool(tower.get("first")),
+                "hordeKills": int(horde.get("kills") or 0),
+                "inhibitorKills": int(inh.get("kills") or 0),
+                "riftHeraldKills": int(herald.get("kills") or 0),
+                "vilemawKills": 0,
+                "dominionVictoryScore": 0,
+                "towerKills": int(tower.get("kills") or 0),
+                "win": "Win" if t.get("win") else "Fail",
+            }
+        )
+    return out
+
+
+def _sgp_summary_entry_to_lcu_game(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    SGP SUMMARY 单项（含 metadata + json）→ LCU match-history Game 形状，
+    供 game_to_detail_rows 使用。同源 LeagueAkari mapSgpGameSummaryToLcu0Format。
+    """
+    j = entry.get("json")
+    if not isinstance(j, dict):
+        return None
+    participants = j.get("participants")
+    if not isinstance(participants, list) or len(participants) < 1:
+        return None
+    teams_raw = j.get("teams")
+    rest_keys = {k: v for k, v in j.items() if k not in ("participants", "teams")}
+    platform_id = rest_keys.get("platformId") or ""
+
+    participant_identities: list[dict[str, Any]] = []
+    p2s: list[dict[str, Any]] = []
+    for p in participants:
+        if not isinstance(p, dict):
+            continue
+        pid = p.get("participantId")
+        participant_identities.append(
+            {
+                "participantId": pid,
+                "player": {
+                    "accountId": 0,
+                    "currentAccountId": 0,
+                    "currentPlatformId": platform_id,
+                    "matchHistoryUri": "",
+                    "platformId": platform_id,
+                    "profileIcon": p.get("profileIcon"),
+                    "puuid": p.get("puuid"),
+                    "summonerId": p.get("summonerId"),
+                    "summonerName": p.get("summonerName"),
+                    "tagLine": p.get("riotIdTagline"),
+                    "gameName": p.get("riotIdGameName"),
+                },
+            }
+        )
+        perk_flat = _sgp_perk_flat_from_participant(p)
+        defaults: dict[str, Any] = {
+            "earlySurrenderAccomplice": False,
+            "causedEarlySurrender": False,
+            "firstInhibitorAssist": False,
+            "firstInhibitorKill": False,
+            "combatPlayerScore": 0,
+            "playerScore0": 0,
+            "playerScore1": 0,
+            "playerScore2": 0,
+            "playerScore3": 0,
+            "playerScore4": 0,
+            "playerScore5": 0,
+            "playerScore6": 0,
+            "playerScore7": 0,
+            "playerScore8": 0,
+            "playerScore9": 0,
+            "totalPlayerScore": 0,
+            "totalScoreRank": 0,
+            "objectivePlayerScore": 0,
+            "magicalDamageTaken": p.get("magicDamageTaken"),
+            "neutralMinionsKilledEnemyJungle": p.get("totalEnemyJungleMinionsKilled"),
+            "neutralMinionsKilledTeamJungle": p.get("totalAllyJungleMinionsKilled"),
+            "totalTimeCrowdControlDealt": p.get("totalTimeCCDealt"),
+        }
+        stats: dict[str, Any] = {**defaults, **perk_flat}
+        for k, v in p.items():
+            if k in ("perks", "challenges", "missions"):
+                continue
+            stats[k] = v
+        p2s.append(
+            {
+                "championId": p.get("championId"),
+                "highestAchievedSeasonTier": "",
+                "participantId": pid,
+                "spell1Id": p.get("spell1Id"),
+                "spell2Id": p.get("spell2Id"),
+                "teamId": p.get("teamId"),
+                "stats": stats,
+                "timeline": {
+                    "creepsPerMinDeltas": {},
+                    "csDiffPerMinDeltas": {},
+                    "damageTakenDiffPerMinDeltas": {},
+                    "damageTakenPerMinDeltas": {},
+                    "goldPerMinDeltas": {},
+                    "lane": p.get("lane"),
+                    "participantId": pid,
+                    "role": p.get("role"),
+                    "xpDiffPerMinDeltas": {},
+                    "xpPerMinDeltas": {},
+                },
+            }
+        )
+
+    teams_lcu = _sgp_teams_to_lcu(teams_raw, [x for x in participants if isinstance(x, dict)])
+
+    gc = int(rest_keys.get("gameCreation") or 0)
+    game_creation_date = ""
+    if gc > 0:
+        try:
+            game_creation_date = (
+                datetime.fromtimestamp(gc / 1000, tz=timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+        except (OSError, OverflowError, ValueError):
+            game_creation_date = ""
+
+    out_game: dict[str, Any] = {
+        **rest_keys,
+        "gameCreationDate": game_creation_date,
+        "participantIdentities": participant_identities,
+        "participants": p2s,
+        "teams": teams_lcu,
+    }
+    return out_game
+
+
 def _resolve_sgp_match_history(
     settings: dict, connection_meta: dict[str, str]
 ) -> tuple[str, str]:
@@ -227,9 +441,30 @@ def _sgp_entitlement_token(sgp_cfg: dict, lcu: LcuClient) -> str:
         return ""
 
 
-def _ingest_one_game_lcu(
+def _resolve_game_full_for_ingest(
+    client: LcuClient | None,
+    gid: int,
+    errors: list[str],
+    *,
+    prefetched_full: dict[str, Any] | None,
+    ctx: str = "",
+) -> dict[str, Any] | None:
+    """优先使用 SGP SUMMARY 已带的完整 json；否则 LCU get_game。"""
+    if prefetched_full is not None:
+        return prefetched_full
+    if client is None:
+        errors.append(f"game {gid} 无详情数据{ctx}")
+        return None
+    try:
+        return client.get_game(gid)
+    except Exception as e:
+        errors.append(f"game {gid} 详情失败{ctx}: {e}")
+        return None
+
+
+def _ingest_one_game(
     conn,
-    client: LcuClient,
+    client: LcuClient | None,
     target_puuid: str,
     gid: int,
     bound: set[str],
@@ -239,12 +474,10 @@ def _ingest_one_game_lcu(
     party_min: int,
     errors: list[str],
     *,
+    prefetched_full: dict[str, Any] | None = None,
     cache_sync: bool = False,
 ) -> tuple[int, int, int, int]:
-    """处理单场入库。返回 (imported, merged, skipped_party, skipped_dup)，各项为 0 或 1。
-    cache_sync=False：永久入库（新局 ephemeral=0，必要时 promote）。
-    cache_sync=True：会话缓存（新局 ephemeral=1，绝不 promote；关闭后端会删）。
-    """
+    """处理单场入库。prefetched_full：SGP SUMMARY 单项转成的 LCU Game（跨区时避免 LCU 404）。"""
     row_battle = conn.execute(
         "SELECT id FROM battle WHERE game_id = ?", (gid,)
     ).fetchone()
@@ -259,10 +492,10 @@ def _ingest_one_game_lcu(
             if not cache_sync:
                 promote_battle_persistent(conn, gid)
             return (0, 0, 0, 1)
-        try:
-            full = client.get_game(gid)
-        except Exception as e:
-            errors.append(f"game {gid} 详情失败(补缺): {e}")
+        full = _resolve_game_full_for_ingest(
+            client, gid, errors, prefetched_full=prefetched_full, ctx="(补缺)"
+        )
+        if not full:
             return (0, 0, 0, 0)
         rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
         insert_battle_details_batch(conn, rows)
@@ -270,10 +503,8 @@ def _ingest_one_game_lcu(
             promote_battle_persistent(conn, gid)
         return (0, 1, 0, 0)
 
-    try:
-        full = client.get_game(gid)
-    except Exception as e:
-        errors.append(f"game {gid} 详情失败: {e}")
+    full = _resolve_game_full_for_ingest(client, gid, errors, prefetched_full=prefetched_full)
+    if not full:
         return (0, 0, 0, 0)
 
     if party_only and _party_team_max(bound, full) < party_min:
@@ -316,7 +547,7 @@ def _sync_user_matches_sgp(
     entitlement: str,
     cache_sync: bool = False,
 ) -> dict[str, Any]:
-    """LeagueAkari 同源：SGP match-history-query SUMMARY 分页 + LCU get_game 详情。"""
+    """SGP SUMMARY 分页；详情优先用 SUMMARY 内嵌 json（LeagueAkari mapSgpGameSummaryToLcu0Format），缺省时 LCU get_game。"""
     chunk = min(max(int(sgp_cfg.get("page_count") or sync_cfg.get("page_size") or 100), 10), 200)
     verify = bool(sgp_cfg.get("verify_ssl", False))
     sgp_http = SgpClient(entitlement, verify_ssl=verify)
@@ -362,11 +593,17 @@ def _sync_user_matches_sgp(
             users = list_users(conn)
             puuid_to_uid = {u["puuid"]: int(u["id"]) for u in users}
 
-            for gid in page_gids:
+            for entry in games:
+                if not isinstance(entry, dict):
+                    continue
+                gid = _sgp_summary_game_id(entry)
+                if not gid:
+                    continue
                 scanned += 1
                 if scanned > cap:
                     break
-                imp, mer, skp, skd = _ingest_one_game_lcu(
+                prefetched = _sgp_summary_entry_to_lcu_game(entry)
+                imp, mer, skp, skd = _ingest_one_game(
                     conn,
                     lcu_client,
                     target_puuid,
@@ -377,6 +614,7 @@ def _sync_user_matches_sgp(
                     party_only,
                     party_min,
                     errors,
+                    prefetched_full=prefetched,
                     cache_sync=cache_sync,
                 )
                 imported += imp
@@ -391,9 +629,10 @@ def _sync_user_matches_sgp(
         start_index += len(games)
 
     explain = (
-        "战绩列表来自 SGP GET .../player/{puuid}/SUMMARY（startIndex/count），"
-        "每场详情仍由 LCU GET .../games/{gameId} 拉取（与 LeagueAkari 展示逻辑一致）。"
-        "请在 settings 中填写正确的 default_sgp_server_id 与 match_history_base（可参考 LeagueAkari league-servers.json）；"
+        "战绩列表来自 SGP GET .../player/{puuid}/SUMMARY（startIndex/count）。"
+        "每场详情优先使用 SUMMARY 条目内嵌的 json 转成与 LCU 一致的 Game 结构入库（跨区时避免本机 LCU GET /games/{id} 404）；"
+        "若条目缺少 json 则回退 LCU get_game。"
+        "请在 settings 中填写正确的 default_sgp_server_id 与 match_history_base；"
         "entitlement 默认从 LCU GET /entitlements/v1/token 的 accessToken 读取。"
     )
 
@@ -428,8 +667,8 @@ def sync_user_matches(
 ) -> dict[str, Any]:
     """
     同步指定 puuid 的战绩。
-    若 settings.sgp.enabled 且配置了有效的 match_history_base，则走 SGP SUMMARY 分页（与 LeagueAkari 同源），
-    详情仍用 LCU get_game；否则走 LCU matches 分页。
+    若 settings.sgp.enabled 且配置了有效的 match_history_base，则走 SGP SUMMARY 分页，
+    详情优先使用 SUMMARY 内嵌 json（跨区可入库）；缺省时再请求 LCU get_game。否则走 LCU matches 分页。
     party_only=True：仅入库「绑定好友同队人数 ≥ 阈值」的开黑局。
     party_only=False：入库该账号出现在战绩列表中的全部对局。
     cache_sync=True：本会话内新入库的对局均为 ephemeral（不参与统计，退出后端清理）。
@@ -617,7 +856,7 @@ def sync_user_matches(
                 gid = int(gwrap.get("gameId") or 0)
                 if not gid:
                     continue
-                imp, mer, skp, skd = _ingest_one_game_lcu(
+                imp, mer, skp, skd = _ingest_one_game(
                     conn,
                     client,
                     target_puuid,
@@ -628,6 +867,7 @@ def sync_user_matches(
                     party_only,
                     party_min,
                     errors,
+                    prefetched_full=None,
                     cache_sync=cache_sync,
                 )
                 imported += imp
@@ -888,3 +1128,140 @@ def bind_manual_cross_region(
         conn.commit()
 
     return {"ok": True, "user_id": uid, "puuid": pid, "sgp_server_id": sid}
+
+
+def bind_cross_region_by_riot_id(
+    db_path,
+    settings: dict,
+    *,
+    display_name: str,
+    game_name: str,
+    tag_line: str,
+    target_sgp_server_id: str,
+    region: str | None = None,
+    favorite_lane: str | None = None,
+) -> dict[str, Any]:
+    """
+    跨区 + 昵称：Riot Client player-account 解析全局 PUUID，再用 SGP summoner-ledge 校验目标腾讯大区。
+    与 LeagueAkari SearchSummonerModal（跨区分支）同源。
+    """
+    sid, res_err = resolve_sgp_server_input(settings, target_sgp_server_id)
+    if res_err:
+        return {"ok": False, "error": res_err}
+    if not sid:
+        return {"ok": False, "error": "缺少目标区服"}
+
+    sgp_cfg = settings.get("sgp") or {}
+    if not sgp_cfg.get("enabled"):
+        return {"ok": False, "error": "请先启用 settings.sgp.enabled"}
+
+    table = load_league_servers_table(settings)
+    common = common_base_from_table(table, sid)
+    if not common:
+        return {"ok": False, "error": f"区服「{sid}」未配置 common URL，无法校验召唤师"}
+    if not match_history_base_from_table(table, sid):
+        return {"ok": False, "error": f"区服「{sid}」未配置 matchHistory，无法同步战绩"}
+
+    gn = (game_name or "").strip()
+    tl = (tag_line or "").strip()
+    if not gn or not tl:
+        return {"ok": False, "error": "请填写 game_name 与 tag_line"}
+
+    lcu_cfg = settings.get("lcu") or {}
+    client = LcuClient(
+        lockfile_path=lcu_cfg.get("lockfile_path") or None,
+        timeout=float(lcu_cfg.get("timeout_seconds") or 15),
+        verify_ssl=bool(lcu_cfg.get("verify_ssl")),
+    )
+
+    try:
+        aliases = client.get_player_account_aliases_lookup(gn, tl)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+    if not aliases or not isinstance(aliases, list):
+        return {"ok": False, "error": "未找到该 Riot ID"}
+
+    first = aliases[0]
+    if not isinstance(first, dict):
+        return {"ok": False, "error": "Riot 返回格式异常"}
+
+    puuid_raw = (first.get("puuid") or "").strip()
+    if not puuid_raw:
+        return {"ok": False, "error": "Riot 返回缺少 puuid"}
+
+    pid = _normalize_manual_puuid(puuid_raw)
+    alias_obj = first.get("alias") if isinstance(first.get("alias"), dict) else {}
+    gn_u = (alias_obj.get("game_name") or gn).strip()
+    tl_u = (alias_obj.get("tag_line") or tl).strip()
+
+    tokens: list[str] = []
+    try:
+        lst = client.get_league_session_token()
+        if lst:
+            tokens.append(lst)
+    except Exception:
+        pass
+    ent = _sgp_entitlement_token(sgp_cfg, client)
+    if ent and ent not in tokens:
+        tokens.append(ent)
+
+    if not tokens:
+        return {
+            "ok": False,
+            "error": "无法获取 league-session-token 或 entitlement accessToken，请确认客户端已登录",
+        }
+
+    verify = bool(sgp_cfg.get("verify_ssl", False))
+    timeout = float(sgp_cfg.get("timeout_seconds") or lcu_cfg.get("timeout_seconds") or 12.5)
+
+    su_list: list[Any] = []
+    last_err: str | None = None
+    for tok in tokens:
+        try:
+            su_list = summoner_ledges_by_puuids(
+                tok, common, sid, [pid], timeout=timeout, verify_ssl=verify
+            )
+            if su_list:
+                break
+        except Exception as e:
+            last_err = str(e)
+
+    if not su_list:
+        msg = last_err or "SGP 返回空列表"
+        return {
+            "ok": False,
+            "error": (
+                f"未能在目标大区「{sid}」校验到召唤师（请确认该 QQ/微信账号在该区已创建角色）。{msg}"
+            ),
+        }
+
+    summoner = su_list[0] if isinstance(su_list[0], dict) else {}
+    summoner_id = summoner.get("id")
+    summoner_name = (summoner.get("name") or summoner.get("internalName") or gn_u).strip()
+
+    dn = (display_name or "").strip() or f"{gn_u}#{tl_u}"
+
+    with get_conn(db_path) as conn:
+        uid = insert_user(
+            conn,
+            display_name=dn,
+            puuid=pid,
+            game_name=gn_u,
+            tag_line=tl_u,
+            summoner_name=summoner_name or gn_u,
+            region=region,
+            summoner_id=int(summoner_id) if summoner_id is not None else None,
+            favorite_lane=favorite_lane,
+            sgp_server_id=sid,
+        )
+        conn.commit()
+
+    return {
+        "ok": True,
+        "user_id": uid,
+        "puuid": pid,
+        "sgp_server_id": sid,
+        "game_name": gn_u,
+        "tag_line": tl_u,
+    }

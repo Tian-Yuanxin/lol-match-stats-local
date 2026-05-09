@@ -43,13 +43,19 @@ from db import (
 )
 from lcu_client import LcuClient, read_lcu_connection_info
 from match_history_sync import (
+    bind_cross_region_by_riot_id,
     bind_current_summoner_lcu,
     bind_manual_cross_region,
     bind_summoner_lcu,
     import_game_ephemeral,
     sync_user_matches,
 )
-from sgp_servers import league_servers_json_path, load_league_servers_table, match_history_base_from_table
+from sgp_servers import (
+    league_servers_json_path,
+    load_league_servers_table,
+    match_history_base_from_table,
+    resolve_sgp_server_input,
+)
 
 # Windows 10/11 常占用 5000（无线显示/AirPlay 等），勿使用 5000 以免后端启不起来
 DEFAULT_PORT = 5050
@@ -141,8 +147,24 @@ def fail(message: str, code: str = "error", status: int = 400):
     return jsonify({"ok": False, "error": message, "code": code}), status
 
 
+def _resolve_sgp_server_or_fail(raw: str | None):
+    """用户输入大区（中文名或 TENCENT_*）→ 规范化 ID；空输入返回 (None, None)。"""
+    if raw is None or str(raw).strip() == "":
+        return None, None
+    sid, err = resolve_sgp_server_input(SETTINGS, str(raw).strip())
+    return sid, err
+
+
 def _mode_query_param() -> str:
     return game_modes.normalize_mode_arg(request.args.get("mode"))
+
+
+def _include_ephemeral_query() -> bool:
+    """为 true 时统计包含会话缓存局（ephemeral）；默认仅永久入库。"""
+    v = request.args.get("include_ephemeral") or request.args.get("include_cache")
+    if v is None:
+        return False
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _lcu_info_html_page(payload: dict | None, error: str | None, http_status: int = 200) -> Response:
@@ -208,7 +230,7 @@ def health():
 
 @app.post("/api/users")
 def api_create_user():
-    """绑定召唤师：默认需本机 LCU；bind_mode=manual_sgp 时可手动录入其它腾讯大区 PUUID。"""
+    """绑定召唤师：lcu | manual_sgp | cross_sgp（跨区 Riot ID + SGP 校验）。"""
     payload = request.get_json(silent=True) or {}
     bind_mode = str(payload.get("bind_mode") or "lcu").strip().lower()
     region = (payload.get("region") or "").strip() or None
@@ -222,9 +244,14 @@ def api_create_user():
             gn = (payload.get("game_name") or "").strip()
             tl = (payload.get("tag_line") or "").strip()
         puuid = (payload.get("puuid") or "").strip()
-        sid = (payload.get("sgp_server_id") or payload.get("sgpServerId") or "").strip()
-        if not puuid or not sid:
+        sid_raw = (payload.get("sgp_server_id") or payload.get("sgpServerId") or "").strip()
+        if not puuid or not sid_raw:
             return fail("manual_sgp 须提供 puuid 与 sgp_server_id", code="validation")
+        resolved_sid, err = _resolve_sgp_server_or_fail(sid_raw)
+        if err:
+            return fail(err, code="validation")
+        if not resolved_sid:
+            return fail("无法解析区服", code="validation")
         try:
             res = bind_manual_cross_region(
                 DB_PATH,
@@ -233,12 +260,39 @@ def api_create_user():
                 game_name=gn,
                 tag_line=tl,
                 puuid=puuid,
-                sgp_server_id=sid,
+                sgp_server_id=resolved_sid,
                 region=region,
                 favorite_lane=lane,
             )
         except Exception as e:
             logger.warning("手动绑定失败: %s", e)
+            return fail(str(e), code="internal", status=500)
+        if not res.get("ok"):
+            return fail(res.get("error", "绑定失败"), code="bind")
+        return ok(res)
+
+    if bind_mode == "cross_sgp":
+        display_name = (payload.get("display_name") or "").strip()
+        gn, tl = _game_tag_from_payload(payload)
+        if not gn or not tl:
+            gn = (payload.get("game_name") or "").strip()
+            tl = (payload.get("tag_line") or "").strip()
+        target = (payload.get("sgp_server_id") or payload.get("sgpServerId") or "").strip()
+        if not gn or not tl or not target:
+            return fail("cross_sgp 须提供 game_name、tag_line（或 riot_id）与 sgp_server_id", code="validation")
+        try:
+            res = bind_cross_region_by_riot_id(
+                DB_PATH,
+                SETTINGS,
+                display_name=display_name,
+                game_name=gn,
+                tag_line=tl,
+                target_sgp_server_id=target,
+                region=region,
+                favorite_lane=lane,
+            )
+        except Exception as e:
+            logger.warning("跨区昵称绑定失败: %s", e)
             return fail(str(e), code="internal", status=500)
         if not res.get("ok"):
             return fail(res.get("error", "绑定失败"), code="bind")
@@ -251,6 +305,12 @@ def api_create_user():
     if not display_name:
         display_name = summoner_name
 
+    sgp_resolved = None
+    if sgp_opt:
+        sgp_resolved, err = _resolve_sgp_server_or_fail(sgp_opt)
+        if err:
+            return fail(err, code="validation")
+
     try:
         res = bind_summoner_lcu(
             DB_PATH,
@@ -259,7 +319,7 @@ def api_create_user():
             summoner_name=summoner_name,
             region=region,
             favorite_lane=lane,
-            sgp_server_id=sgp_opt,
+            sgp_server_id=sgp_resolved,
         )
     except Exception as e:
         logger.warning("绑定失败: %s", e)
@@ -320,7 +380,12 @@ def api_user_stats_by_riot():
         u = get_user_by_game_tag(conn, gn, tl)
     if not u:
         return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
-    data = analysis.personal_stats(DB_PATH, int(u["id"]), mode_bucket=_mode_query_param())
+    data = analysis.personal_stats(
+        DB_PATH,
+        int(u["id"]),
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+    )
     return ok(data)
 
 
@@ -339,7 +404,11 @@ def api_user_trends_by_riot():
     if not u:
         return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
     data = analysis.personal_trends(
-        DB_PATH, int(u["id"]), mode_bucket=_mode_query_param(), window=window
+        DB_PATH,
+        int(u["id"]),
+        mode_bucket=_mode_query_param(),
+        window=window,
+        include_ephemeral=_include_ephemeral_query(),
     )
     return ok(data)
 
@@ -359,7 +428,11 @@ def api_user_heroes_by_riot():
     if not u:
         return fail("未找到该召唤师；请先绑定。", code="not_found", status=404)
     data = analysis.hero_stats(
-        DB_PATH, int(u["id"]), min_games=min_games, mode_bucket=_mode_query_param()
+        DB_PATH,
+        int(u["id"]),
+        min_games=min_games,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
     )
     return ok(data)
 
@@ -397,7 +470,9 @@ def api_meta_tencent_servers():
 @app.get("/api/meta/champions-played")
 def api_meta_champions_played():
     """已绑定玩家使用过的英雄列表（含全局出场次数），随 mode 筛选玩法桶。"""
-    data = analysis.distinct_played_champions(DB_PATH, mode_bucket=_mode_query_param())
+    data = analysis.distinct_played_champions(
+        DB_PATH, mode_bucket=_mode_query_param(), include_ephemeral=_include_ephemeral_query()
+    )
     return ok(data)
 
 
@@ -413,7 +488,11 @@ def api_heroes_by_champion():
         return fail("champion_id 须为整数", code="validation", status=400)
     min_games = max(int(request.args.get("min_games") or 1), 1)
     data = analysis.hero_player_breakdown(
-        DB_PATH, champion_id, min_games=min_games, mode_bucket=_mode_query_param()
+        DB_PATH,
+        champion_id,
+        min_games=min_games,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
     )
     return ok(data)
 
@@ -927,7 +1006,9 @@ def api_cache_sync():
 
 @app.get("/api/users/<int:user_id>/stats")
 def api_user_stats(user_id: int):
-    data = analysis.personal_stats(DB_PATH, user_id, mode_bucket=_mode_query_param())
+    data = analysis.personal_stats(
+        DB_PATH, user_id, mode_bucket=_mode_query_param(), include_ephemeral=_include_ephemeral_query()
+    )
     return ok(data)
 
 
@@ -935,7 +1016,11 @@ def api_user_stats(user_id: int):
 def api_user_trends(user_id: int):
     window = int(request.args.get("window") or 20)
     data = analysis.personal_trends(
-        DB_PATH, user_id, mode_bucket=_mode_query_param(), window=window
+        DB_PATH,
+        user_id,
+        mode_bucket=_mode_query_param(),
+        window=window,
+        include_ephemeral=_include_ephemeral_query(),
     )
     return ok(data)
 
@@ -951,7 +1036,9 @@ def api_stats_duo():
     if ua <= 0 or ub <= 0:
         return fail("请提供 user_a 与 user_b（绑定用户的数字 id）", code="validation")
     mode = game_modes.normalize_mode_arg(request.args.get("mode") or "sr_like")
-    data = analysis.duo_same_team_stats(DB_PATH, ua, ub, mode_bucket=mode)
+    data = analysis.duo_same_team_stats(
+        DB_PATH, ua, ub, mode_bucket=mode, include_ephemeral=_include_ephemeral_query()
+    )
     if not data.pop("ok", True):
         return fail(str(data.get("error") or "失败"), code="validation")
     return ok(data)
@@ -978,7 +1065,13 @@ def api_rankings():
     if kind not in _RANKING_KINDS:
         kind = "winrate"
     limit = int(request.args.get("limit") or 20)
-    data = analysis.rankings(DB_PATH, kind=kind, limit=limit, mode_bucket=_mode_query_param())
+    data = analysis.rankings(
+        DB_PATH,
+        kind=kind,
+        limit=limit,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+    )
     return ok(data)
 
 
@@ -986,7 +1079,11 @@ def api_rankings():
 def api_user_heroes(user_id: int):
     min_games = int(request.args.get("min_games") or 3)
     data = analysis.hero_stats(
-        DB_PATH, user_id, min_games=min_games, mode_bucket=_mode_query_param()
+        DB_PATH,
+        user_id,
+        min_games=min_games,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
     )
     return ok(data)
 
@@ -994,15 +1091,21 @@ def api_user_heroes(user_id: int):
 @app.get("/api/party-stats")
 def api_party():
     min_games = int(request.args.get("min_games") or 5)
-    data = analysis.party_stats(DB_PATH, min_games=min_games, mode_bucket=_mode_query_param())
+    data = analysis.party_stats(
+        DB_PATH,
+        min_games=min_games,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+    )
     return ok(data)
 
 
 @app.get("/api/overview")
 def api_overview():
     mode = _mode_query_param()
-    data = analysis.overview(DB_PATH, mode_bucket=mode)
-    fun = analysis.fun_extremes(DB_PATH, mode_bucket=mode)
+    ie = _include_ephemeral_query()
+    data = analysis.overview(DB_PATH, mode_bucket=mode, include_ephemeral=ie)
+    fun = analysis.fun_extremes(DB_PATH, mode_bucket=mode, include_ephemeral=ie)
     data["fun"] = fun
     return ok(data)
 

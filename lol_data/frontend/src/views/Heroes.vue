@@ -4,6 +4,9 @@
     <p class="muted heroes-lead">
       头像走 LCU / CDN；中文名来自本地缓存。玩法筛选对下列两项同时生效。
     </p>
+    <p v-if="includeCacheStats" class="muted heroes-lead heroes-cache-hint">
+      当前英雄统计已计入会话缓存局（与总览等页的勾选共用设置）。
+    </p>
 
     <div class="card heroes-toolbar">
       <div class="heroes-toolbar-row">
@@ -11,6 +14,11 @@
         <select v-model="mode" class="t-select t-mode">
           <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
         </select>
+
+        <label class="t-label muted-cache">
+          <input v-model="includeCacheStats" type="checkbox" @change="onCacheToggle" />
+          统计包含会话缓存局
+        </label>
 
         <span class="t-gap" />
 
@@ -155,11 +163,21 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import * as echarts from 'echarts'
-import { listUsers, userHeroes, championsPlayed, heroesByChampion, MODE_OPTIONS } from '../api/http'
+import {
+  listUsers,
+  userHeroes,
+  championsPlayed,
+  heroesByChampion,
+  MODE_OPTIONS,
+  statsIncludeEphemeralFromStorage,
+  statsIncludeEphemeralToStorage,
+  statsQuery
+} from '../api/http'
 import ChampionIcon from '../components/ChampionIcon.vue'
 import { formatStatCompact, formatPercentFixed, formatPercentTwoDecimals } from '../utils/formatStatCompact'
 
 const mode = ref('all')
+const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const users = ref([])
 const selection = ref('')
 const best = ref(null)
@@ -193,9 +211,17 @@ const byChampionMeta = ref({ champion_name: '' })
 const byChampionMessage = ref('')
 const byChampionLoading = ref(false)
 
+function onCacheToggle() {
+  statsIncludeEphemeralToStorage(includeCacheStats.value)
+  refreshChampionsPlayed().then(() => {
+    if (selection.value) load()
+    if (byChampionId.value) loadByChampion()
+  })
+}
+
 async function refreshChampionsPlayed() {
   try {
-    const res = await championsPlayed({ mode: mode.value })
+    const res = await championsPlayed(statsQuery({ mode: mode.value }))
     if (res.ok) championsPlayedList.value = res.data || []
     else championsPlayedList.value = []
   } catch {
@@ -210,10 +236,10 @@ async function loadByChampion() {
   byChampionMessage.value = ''
   try {
     const minGChamp = Math.max(1, Number(byChampionMinG.value) || 1)
-    const res = await heroesByChampion(Number(byChampionId.value), {
-      mode: mode.value,
-      min_games: minGChamp
-    })
+    const res = await heroesByChampion(
+      Number(byChampionId.value),
+      statsQuery({ mode: mode.value, min_games: minGChamp })
+    )
     if (!res.ok) {
       byChampionPlayers.value = []
       byChampionMeta.value = {}
@@ -274,7 +300,7 @@ async function load() {
   playerLoading.value = true
   playerMessage.value = ''
   try {
-    const res = await userHeroes(q, minG, { mode: mode.value })
+    const res = await userHeroes(q, minG, statsQuery({ mode: mode.value }))
     if (!res.ok) {
       best.value = worst.value = null
       heroes.value = []
@@ -369,6 +395,17 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--muted, #8b9cb3);
   white-space: nowrap;
+}
+
+.t-label.muted-cache {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: normal;
+}
+
+.heroes-cache-hint {
+  margin-top: -6px;
 }
 
 .t-label.t-subtle {

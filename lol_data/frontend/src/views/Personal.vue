@@ -11,6 +11,10 @@
         <option disabled value="">请选择</option>
         <option v-for="u in users" :key="u.id" :value="optionValue(u)">{{ optionLabel(u) }}</option>
       </select>
+      <label class="muted" style="display: flex; align-items: center; gap: 8px">
+        <input v-model="includeCacheStats" type="checkbox" @change="onCacheToggle" />
+        统计包含会话缓存局
+      </label>
       <button :disabled="!selection || loading" @click="load">加载</button>
     </div>
     <p v-if="stats.message" class="muted">{{ stats.message }}</p>
@@ -48,8 +52,17 @@
 <script setup>
 import { ref, onMounted, watch, onBeforeUnmount, nextTick, computed } from 'vue'
 import * as echarts from 'echarts'
-import { listUsers, userStats, userTrends, MODE_OPTIONS } from '../api/http'
+import {
+  listUsers,
+  userStats,
+  userTrends,
+  MODE_OPTIONS,
+  statsIncludeEphemeralFromStorage,
+  statsIncludeEphemeralToStorage,
+  statsQuery
+} from '../api/http'
 
+const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const users = ref([])
 const selection = ref('')
 const mode = ref('all')
@@ -82,6 +95,11 @@ function optionValue(u) {
   return `id:${u.id}`
 }
 
+function onCacheToggle() {
+  statsIncludeEphemeralToStorage(includeCacheStats.value)
+  if (selection.value) load()
+}
+
 async function load() {
   msg.value = ''
   loading.value = true
@@ -89,7 +107,7 @@ async function load() {
   trends.value = {}
   try {
     const v = selection.value
-    const modeParam = { mode: mode.value }
+    const modeParam = statsQuery({ mode: mode.value })
     let res
     let trendRes
     if (v.startsWith('riot:')) {

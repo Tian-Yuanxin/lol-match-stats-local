@@ -1,55 +1,69 @@
 <template>
   <div>
     <h1>玩家管理</h1>
-    <p class="muted">
-      添加好友账号：默认需在客户端登录状态下通过 LCU 解析召唤师（与当前客户端大区一致）。
-    </p>
-    <div class="card grid">
-      <label>显示名称（可自定义）</label>
-      <input v-model="form.display_name" placeholder="例如：老王" />
-      <label>游戏内昵称（与当前大区一致）</label>
-      <input v-model="form.summoner_name" placeholder="召唤师昵称" />
-      <label>大区备注（可选）</label>
-      <input v-model="form.region" placeholder="艾欧尼亚 / 黑色玫瑰 …" />
-      <label>SGP 区服覆盖（可选）</label>
-      <input
-        v-model="form.sgp_server_id"
-        placeholder="留空则从当前 LCU 解析；填写则强制使用该区（如 TENCENT_SHANGHAI）"
-      />
-      <button :disabled="loading" @click="submit">添加 / 更新绑定（LCU）</button>
-      <p v-if="msg" class="muted">{{ msg }}</p>
-    </div>
 
-    <h2 style="margin-top: 1.5rem">手动添加其它大区（SGP）</h2>
-    <p class="muted">
-      不经客户端昵称解析：请填写该区服下的<strong>准确 PUUID</strong>（可从 LeagueAkari 等工具复制）。
-      战绩列表走该区 matchHistory；对局详情仍依赖本机 LCU。
-    </p>
     <div class="card grid">
-      <label>显示名称（可自定义）</label>
-      <input v-model="manualForm.display_name" placeholder="留空则用 游戏名#标签" />
-      <label>游戏名 gameName</label>
-      <input v-model="manualForm.game_name" placeholder="与该区账号一致" />
-      <label>标签 tagLine</label>
-      <input v-model="manualForm.tag_line" placeholder="例如 CN" />
-      <label>PUUID</label>
-      <input v-model="manualForm.puuid" placeholder="32 位 hex 或标准 UUID" />
-      <label>腾讯大区</label>
-      <select v-model="manualForm.sgp_server_id">
-        <option disabled value="">请选择大区…</option>
-        <option v-for="s in tencentServers" :key="s.id" :value="s.id">
-          {{ s.label }}（{{ s.id }}）
-        </option>
+      <h2 style="margin: 0 0 4px">添加 / 更新绑定</h2>
+      <p class="muted" style="margin: 0 0 8px">{{ modeHint }}</p>
+
+      <label>添加方式</label>
+      <select v-model="form.mode">
+        <option value="lcu">当前客户端大区 · 召唤师昵称（LCU）</option>
+        <option value="cross_sgp">其它大区 · Riot ID 自动解析 PUUID</option>
+        <option value="manual_sgp">其它大区 · 手动填写 PUUID</option>
       </select>
+
+      <label>显示名称（可选）</label>
+      <input v-model="form.display_name" placeholder="例如：老王；留空则用默认规则" />
+
+      <template v-if="form.mode === 'lcu'">
+        <label>游戏内昵称（与当前大区一致）</label>
+        <input v-model="form.summoner_name" placeholder="召唤师昵称" />
+        <label>SGP 区服覆盖（可选）</label>
+        <input
+          v-model="form.sgp_override"
+          placeholder="留空则跟随当前客户端；可填中文（联盟五区）或 TENCENT_TJ101"
+        />
+      </template>
+
+      <template v-else-if="form.mode === 'cross_sgp'">
+        <label>Riot ID</label>
+        <input v-model="form.riot_id" placeholder="游戏名#标签，例如：召唤师名字#CN" />
+        <label>目标腾讯大区</label>
+        <select v-model="form.target_sgp_server_id">
+          <option disabled value="">请选择大区…</option>
+          <option v-for="s in tencentServers" :key="s.id" :value="s.id">
+            {{ s.label }}（{{ s.id }}）
+          </option>
+        </select>
+      </template>
+
+      <template v-else>
+        <label>游戏名 gameName</label>
+        <input v-model="form.game_name" placeholder="与该区账号一致（展示用）" />
+        <label>标签 tagLine</label>
+        <input v-model="form.tag_line" placeholder="例如 CN" />
+        <label>PUUID</label>
+        <input v-model="form.puuid" placeholder="32 位 hex 或标准 UUID" />
+        <label>目标腾讯大区</label>
+        <select v-model="form.target_sgp_server_id">
+          <option disabled value="">请选择大区…</option>
+          <option v-for="s in tencentServers" :key="s.id" :value="s.id">
+            {{ s.label }}（{{ s.id }}）
+          </option>
+        </select>
+      </template>
+
       <label>大区备注（可选）</label>
-      <input v-model="manualForm.region" placeholder="可选" />
-      <button :disabled="manualLoading || !tencentServers.length" @click="submitManual">
-        手动添加 / 更新
+      <input v-model="form.region" placeholder="艾欧尼亚 / 备注 …" />
+
+      <button type="button" :disabled="submitDisabled" @click="submitAdd">
+        {{ submitButtonLabel }}
       </button>
-      <p v-if="!tencentServers.length && metaLoaded" class="muted">
+      <p v-if="needsTencentList && metaLoaded && !tencentServers.length" class="muted">
         未加载到大区列表：请确认后端 config/league-servers.json 存在且含腾讯服配置。
       </p>
-      <p v-if="manualMsg" class="muted">{{ manualMsg }}</p>
+      <p v-if="submitMsg" class="muted">{{ submitMsg }}</p>
     </div>
 
     <div class="card">
@@ -79,25 +93,55 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, computed } from 'vue'
 import { listUsers, createUser, getTencentServers } from '../api/http'
 
 const users = ref([])
-const form = ref({ display_name: '', summoner_name: '', region: '', sgp_server_id: '' })
-const manualForm = ref({
+const form = ref({
+  mode: 'lcu',
   display_name: '',
+  region: '',
+  summoner_name: '',
+  sgp_override: '',
+  riot_id: '',
+  target_sgp_server_id: '',
   game_name: '',
   tag_line: '',
-  puuid: '',
-  sgp_server_id: '',
-  region: ''
+  puuid: ''
 })
-const loading = ref(false)
-const manualLoading = ref(false)
-const msg = ref('')
-const manualMsg = ref('')
+const submitLoading = ref(false)
+const submitMsg = ref('')
 const tencentServers = ref([])
 const metaLoaded = ref(false)
+
+const needsTencentList = computed(() => form.value.mode !== 'lcu')
+
+const modeHint = computed(() => {
+  switch (form.value.mode) {
+    case 'lcu':
+      return '需本机客户端已登录；通过 LCU 按昵称解析召唤师（与当前大区一致）。'
+    case 'cross_sgp':
+      return '本机已登录时，经 Riot player-account 解析 Riot ID，再用 SGP summoner-ledge 校验目标大区；需开启 settings.sgp.enabled。'
+    default:
+      return '不经昵称解析：填写准确 PUUID 与目标大区；战绩列表走该区 matchHistory，对局详情仍依赖本机 LCU。'
+  }
+})
+
+const submitButtonLabel = computed(() => {
+  switch (form.value.mode) {
+    case 'lcu':
+      return submitLoading.value ? '提交中…' : '添加 / 更新（LCU）'
+    case 'cross_sgp':
+      return submitLoading.value ? '提交中…' : '添加 / 更新（跨区 Riot ID）'
+    default:
+      return submitLoading.value ? '提交中…' : '添加 / 更新（手动 PUUID）'
+  }
+})
+
+const submitDisabled = computed(
+  () =>
+    submitLoading.value || (needsTencentList.value && !tencentServers.value.length)
+)
 
 async function refresh() {
   const res = await listUsers()
@@ -115,49 +159,70 @@ async function loadMeta() {
   }
 }
 
-async function submit() {
-  msg.value = ''
-  loading.value = true
-  try {
-    const body = {
-      display_name: form.value.display_name,
-      summoner_name: form.value.summoner_name,
-      region: form.value.region || undefined
-    }
-    const sid = (form.value.sgp_server_id || '').trim()
-    if (sid) body.sgp_server_id = sid
-    const res = await createUser(body)
-    if (!res.ok) throw new Error(res.error || '失败')
-    msg.value = '绑定成功 user_id=' + res.data.user_id
-    await refresh()
-  } catch (e) {
-    msg.value = String(e.message || e)
-  } finally {
-    loading.value = false
-  }
+function parseRiotId(s) {
+  const t = (s || '').trim()
+  const i = t.lastIndexOf('#')
+  if (i <= 0 || i === t.length - 1) return { game_name: '', tag_line: '' }
+  return { game_name: t.slice(0, i).trim(), tag_line: t.slice(i + 1).trim() }
 }
 
-async function submitManual() {
-  manualMsg.value = ''
-  manualLoading.value = true
+async function submitAdd() {
+  submitMsg.value = ''
+  submitLoading.value = true
   try {
-    const m = manualForm.value
-    const res = await createUser({
-      bind_mode: 'manual_sgp',
-      display_name: (m.display_name || '').trim() || undefined,
-      game_name: m.game_name.trim(),
-      tag_line: m.tag_line.trim(),
-      puuid: m.puuid.trim(),
-      sgp_server_id: m.sgp_server_id,
-      region: m.region || undefined
-    })
-    if (!res.ok) throw new Error(res.error || '失败')
-    manualMsg.value = '已保存 user_id=' + res.data.user_id + '，可在同步页拉取该区战绩'
+    const f = form.value
+    const display = (f.display_name || '').trim() || undefined
+    const region = f.region || undefined
+
+    if (f.mode === 'lcu') {
+      if (!(f.summoner_name || '').trim()) throw new Error('请填写游戏内昵称')
+      const body = {
+        display_name: f.display_name,
+        summoner_name: f.summoner_name.trim(),
+        region
+      }
+      const sid = (f.sgp_override || '').trim()
+      if (sid) body.sgp_server_id = sid
+      const res = await createUser(body)
+      if (!res.ok) throw new Error(res.error || '失败')
+      submitMsg.value = '绑定成功 user_id=' + res.data.user_id
+    } else if (f.mode === 'cross_sgp') {
+      const { game_name, tag_line } = parseRiotId(f.riot_id)
+      if (!game_name || !tag_line) throw new Error('请填写完整 Riot ID（游戏名#标签）')
+      if (!f.target_sgp_server_id) throw new Error('请选择目标大区')
+      const res = await createUser({
+        bind_mode: 'cross_sgp',
+        display_name: display,
+        game_name,
+        tag_line,
+        sgp_server_id: f.target_sgp_server_id,
+        region
+      })
+      if (!res.ok) throw new Error(res.error || '失败')
+      submitMsg.value =
+        '已绑定 user_id=' + res.data.user_id + '（PUUID 已由 Riot 解析），可到同步页拉取该区战绩'
+    } else {
+      if (!(f.game_name || '').trim() || !(f.tag_line || '').trim())
+        throw new Error('请填写游戏名与标签')
+      if (!(f.puuid || '').trim()) throw new Error('请填写 PUUID')
+      if (!f.target_sgp_server_id) throw new Error('请选择目标大区')
+      const res = await createUser({
+        bind_mode: 'manual_sgp',
+        display_name: display,
+        game_name: f.game_name.trim(),
+        tag_line: f.tag_line.trim(),
+        puuid: f.puuid.trim(),
+        sgp_server_id: f.target_sgp_server_id,
+        region
+      })
+      if (!res.ok) throw new Error(res.error || '失败')
+      submitMsg.value = '已保存 user_id=' + res.data.user_id + '，可在同步页拉取该区战绩'
+    }
     await refresh()
   } catch (e) {
-    manualMsg.value = String(e.message || e)
+    submitMsg.value = String(e.message || e)
   } finally {
-    manualLoading.value = false
+    submitLoading.value = false
   }
 }
 

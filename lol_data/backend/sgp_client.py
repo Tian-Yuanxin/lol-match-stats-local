@@ -77,3 +77,38 @@ class SgpClient:
         )
         r.raise_for_status()
         return r.json()
+
+
+def summoner_ledges_by_puuids(
+    bearer_token: str,
+    common_base: str,
+    sgp_server_id: str,
+    puuids: list[str],
+    *,
+    timeout: float = 12.5,
+    verify_ssl: bool = False,
+    user_agent: str = DEFAULT_UA,
+) -> list[Any]:
+    """
+    POST summoner-ledge/v1/regions/{sub}/summoners/puuids（LeagueAkari LeagueSgpApi.getSummonerByPuuid）。
+    Bearer 优先使用 LCU GET /lol-league-session/v1/league-session-token；亦可尝试 entitlement accessToken。
+    """
+    base = common_base.rstrip("/")
+    sub = _sub_id(sgp_server_id).lower()
+    url = f"{base}/summoner-ledge/v1/regions/{sub}/summoners/puuids"
+    headers = {
+        "Authorization": f"Bearer {(bearer_token or '').strip()}",
+        "User-Agent": user_agent,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    r = requests.post(
+        url,
+        json=puuids,
+        headers=headers,
+        timeout=timeout,
+        verify=verify_ssl,
+    )
+    r.raise_for_status()
+    data = r.json()
+    return data if isinstance(data, list) else []

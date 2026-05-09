@@ -6,6 +6,10 @@
       <select v-model="mode" @change="fetch">
         <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
       </select>
+      <label class="muted" style="display: flex; align-items: center; gap: 8px">
+        <input v-model="includeCacheStats" type="checkbox" @change="onCacheToggle" />
+        统计包含会话缓存局
+      </label>
     </div>
     <div class="card">
       <div class="rank-toolbar">
@@ -43,7 +47,13 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { rankings, MODE_OPTIONS } from '../api/http'
+import {
+  rankings,
+  MODE_OPTIONS,
+  statsIncludeEphemeralFromStorage,
+  statsIncludeEphemeralToStorage,
+  statsQuery
+} from '../api/http'
 
 /** value 与后端 analysis.rankings / api_rankings 一致 */
 const RANK_KINDS = [
@@ -63,7 +73,13 @@ const AVG_KIND_HINT =
 
 const kind = ref('winrate')
 const mode = ref('all')
+const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const rows = ref([])
+
+function onCacheToggle() {
+  statsIncludeEphemeralToStorage(includeCacheStats.value)
+  fetch()
+}
 
 const kindHint = computed(() => {
   if (
@@ -103,7 +119,7 @@ function formatMetricCell(r) {
 }
 
 async function fetch() {
-  const res = await rankings(kind.value, 30, { mode: mode.value })
+  const res = await rankings(kind.value, 30, statsQuery({ mode: mode.value }))
   if (res.ok) rows.value = res.data.rows || []
 }
 

@@ -40,6 +40,8 @@ _RE_REGION = re.compile(r"--region=([\w\-]+)", re.I)
 _RE_RSO_PLATFORM_ID = re.compile(r"--rso_platform_id=([\w\-]+)", re.I)
 # WeGame / LeagueClientUxRender 常不带 --rso_platform_id，而用 crash-environment 标明大区
 _RE_CRASH_ENVIRONMENT = re.compile(r"--crash-environment=([\w\-]+)", re.I)
+# Riot Client HTTPS（player-account 等）：与 LeagueAkari ux-cmd.ts 一致
+_RE_RIOTCLIENT_APP_PORT = re.compile(r"--riotclient-app-port=(\d+)", re.I)
 
 # 与 config/league-servers.json 中腾讯服 ID 后缀一致（避免把国际服 NA1 等误判为 TENCENT_NA1）
 _TENCENT_SHARD_FROM_CRASH_ENV = frozenset(
@@ -56,6 +58,17 @@ _TENCENT_SHARD_FROM_CRASH_ENV = frozenset(
         "PREPBE",
     }
 )
+
+
+def riot_client_credentials_from_cmd(cmd: str | None) -> tuple[int, str]:
+    """从 LeagueClientUx 命令行解析 Riot Client 本地 HTTPS 端口与专用口令。"""
+    if not cmd:
+        return 0, ""
+    pm = _RE_RIOTCLIENT_APP_PORT.search(cmd)
+    port = int(pm.group(1)) if pm else 0
+    rm = _RE_RIOTCLIENT_AUTH.search(cmd) or _RE_RIOTCLIENT_AUTH_LOOSE.search(cmd)
+    tok = rm.group(1).strip('"').rstrip("\\") if rm else ""
+    return port, tok
 
 
 def sgp_server_id_from_ux_command_line(cmd: str | None) -> str | None:
@@ -144,6 +157,8 @@ def _credentials_from_lockfile_path(p: Path, *, discovery_label: str) -> tuple[s
             "aligned_with": "Riot lockfile (LeagueAkari also supports native install)",
             "ux_command_line": "",
             "sgp_server_id_from_lcu": "",
+            "riot_client_port": "0",
+            "riot_client_auth_token": "",
         }
         return base, _headers_basic(lf["password"]), meta
     except (ValueError, OSError, UnicodeError):
@@ -474,6 +489,7 @@ def resolve_lcu_session(lockfile_path_config: str | None) -> tuple[str, dict[str
         base = f"https://127.0.0.1:{port}"
         ux_safe = (ux_cmd or "")[:12000]
         sgp_sid = sgp_server_id_from_ux_command_line(ux_cmd)
+        rc_port, rc_tok = riot_client_credentials_from_cmd(ux_cmd)
         meta = {
             "discovery": "process_command_line",
             "source_process": exe,
@@ -485,6 +501,8 @@ def resolve_lcu_session(lockfile_path_config: str | None) -> tuple[str, dict[str
             "aligned_with": "LeagueAkari ux-cmd.ts (--app-port + remoting/riotclient token; parent merge)",
             "ux_command_line": ux_safe,
             "sgp_server_id_from_lcu": sgp_sid or "",
+            "riot_client_port": str(rc_port),
+            "riot_client_auth_token": rc_tok,
         }
         return base, _headers_basic(tok), meta
 
@@ -562,6 +580,69 @@ class LcuClient:
 
         safe = quote(name)
         return self.get_json(f"/lol-summoner/v1/summoners?name={safe}")
+
+    def get_player_account_aliases_lookup(self, game_name: str, tag_line: str) -> Any:
+        """
+        Riot 账号解析：gameName + tagLine -> [{puuid, alias}, ...]
+        优先请求 Riot Client 端口（LeagueAkari SearchSummonerModal 同源），失败再试 LCU 同源路径。
+        """
+        gn = (game_name or "").strip()
+        tl = (tag_line or "").strip()
+        if not gn or not tl:
+            raise ValueError("game_name 与 tag_line 不能为空")
+        params = {"gameName": gn, "tagLine": tl}
+        meta = self.connection_meta
+        rc_port = int(meta.get("riot_client_port") or 0)
+        rc_tok = (meta.get("riot_client_auth_token") or "").strip()
+        errors: list[str] = []
+        url_rc = f"https://127.0.0.1:{rc_port}/player-account/aliases/v1/lookup" if rc_port else ""
+        if url_rc:
+            for label, headers in (
+                ("riot-client-auth", _headers_basic(rc_tok) if rc_tok else None),
+                ("lcu-basic-on-riot-port", self._headers),
+            ):
+                if headers is None:
+                    continue
+                try:
+                    r = self._session.get(
+                        url_rc,
+                        params=params,
+                        headers=headers,
+                        timeout=self._timeout,
+                        verify=self._verify,
+                    )
+                    if r.status_code == 200:
+                        return r.json() if r.content else []
+                    errors.append(f"{label}: HTTP {r.status_code}")
+                except Exception as e:
+                    errors.append(f"{label}: {e}")
+        try:
+            r = self.request("GET", "/player-account/aliases/v1/lookup", params=params)
+            r.raise_for_status()
+            return r.json() if r.content else []
+        except Exception as e:
+            hint = ("（已尝试：" + "；".join(errors) + "）") if errors else ""
+            raise RuntimeError(f"player-account 查询失败，请确认客户端已登录。{hint} 详情：{e}") from e
+
+    def get_league_session_token(self) -> str:
+        """与 LeagueAkari lol-league-session/v1/league-session-token 一致，供 SGP summoner-ledge 使用。"""
+        r = self.request("GET", "/lol-league-session/v1/league-session-token")
+        r.raise_for_status()
+        ct = (r.headers.get("Content-Type") or "").lower()
+        if "json" in ct:
+            data = r.json()
+            if isinstance(data, str):
+                return data.strip()
+            return str(data).strip()
+        text = (r.text or "").strip()
+        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            try:
+                import json as _json
+
+                return str(_json.loads(text)).strip()
+            except Exception:
+                pass
+        return text
 
     def get_current_summoner(self) -> dict:
         return self.get_json("/lol-summoner/v1/current-summoner")

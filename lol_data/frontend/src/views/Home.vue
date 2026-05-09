@@ -7,6 +7,10 @@
       <select v-model="mode" @change="load">
         <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
       </select>
+      <label class="muted" style="display: flex; align-items: center; gap: 8px">
+        <input v-model="includeCacheStats" type="checkbox" @change="onCacheToggle" />
+        统计包含会话缓存局
+      </label>
       <button type="button" @click="load">刷新</button>
     </div>
     <div v-if="err" class="card muted">{{ err }}</div>
@@ -19,6 +23,9 @@
         <div class="muted">开黑对局数（去重，当前口径）：{{ overview.bound_party_battles ?? 0 }}</div>
         <div>整体胜率：<strong>{{ overview.overall_win_rate ?? 0 }}%</strong></div>
         <div class="muted">口径：{{ overview.mode_label || mode }}</div>
+        <div v-if="overview.stats_include_ephemeral" class="muted">
+          提示：总览与曲线已计入会话缓存局；取消勾选后仅看永久入库。
+        </div>
       </div>
       <div class="card">
         <h2>趣味榜</h2>
@@ -38,19 +45,31 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import * as echarts from 'echarts'
-import { getOverview, MODE_OPTIONS } from '../api/http'
+import {
+  getOverview,
+  MODE_OPTIONS,
+  statsIncludeEphemeralFromStorage,
+  statsIncludeEphemeralToStorage,
+  statsQuery
+} from '../api/http'
 
 const mode = ref('all')
+const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const overview = ref({})
 const fun = ref({})
 const err = ref('')
 const chartEl = ref(null)
 let chart
 
+function onCacheToggle() {
+  statsIncludeEphemeralToStorage(includeCacheStats.value)
+  load()
+}
+
 async function load() {
   err.value = ''
   try {
-    const res = await getOverview({ mode: mode.value })
+    const res = await getOverview(statsQuery({ mode: mode.value }))
     if (!res.ok) throw new Error(res.error || '加载失败')
     const d = res.data || {}
     overview.value = d

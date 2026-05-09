@@ -9,6 +9,10 @@
       </select>
       <label>最少场次过滤（最优最差）</label>
       <input v-model.number="minG" type="number" min="1" @change="load" />
+      <label class="muted" style="display: flex; align-items: center; gap: 8px">
+        <input v-model="includeCacheStats" type="checkbox" @change="onCacheToggle" />
+        统计包含会话缓存局（含下方双排）
+      </label>
       <button @click="load">刷新</button>
     </div>
     <div class="card">
@@ -79,8 +83,17 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { partyStats, duoStats, listUsers, MODE_OPTIONS } from '../api/http'
+import {
+  partyStats,
+  duoStats,
+  listUsers,
+  MODE_OPTIONS,
+  statsIncludeEphemeralFromStorage,
+  statsIncludeEphemeralToStorage,
+  statsQuery
+} from '../api/http'
 
+const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const minG = ref(5)
 const mode = ref('all')
 const combos = ref([])
@@ -130,8 +143,14 @@ async function refreshUsers() {
   if (res.ok) users.value = res.data || []
 }
 
+function onCacheToggle() {
+  statsIncludeEphemeralToStorage(includeCacheStats.value)
+  load()
+  if (duoSelA.value && duoSelB.value) loadDuo()
+}
+
 async function load() {
-  const res = await partyStats(minG.value, { mode: mode.value })
+  const res = await partyStats(minG.value, statsQuery({ mode: mode.value }))
   if (!res.ok) return
   const d = res.data || {}
   combos.value = d.combinations || []
@@ -152,7 +171,7 @@ async function loadDuo() {
     duoMsg.value = '请选择两名不同的玩家'
     return
   }
-  const res = await duoStats(a, b, { mode: duoMode.value })
+  const res = await duoStats(a, b, statsQuery({ mode: duoMode.value }))
   if (!res.ok) {
     duoMsg.value = res.error || '请求失败'
     return
