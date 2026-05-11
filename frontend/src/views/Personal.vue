@@ -61,6 +61,7 @@ import {
   statsIncludeEphemeralToStorage,
   statsQuery
 } from '../api/http'
+import { useStatsQueryReload } from '../composables/useStatsQueryReload'
 
 const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const users = ref([])
@@ -152,6 +153,13 @@ async function load() {
 function onResize() {
   chart && chart.resize()
 }
+
+async function onStatsQueryChanged() {
+  await refreshUsers()
+  if (selection.value) await load()
+}
+
+useStatsQueryReload(onStatsQueryChanged)
 
 onMounted(() => {
   refreshUsers()

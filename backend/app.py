@@ -19,6 +19,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 import analysis
+import fun_analysis
 import game_modes
 from champions import (
     communitydragon_champion_icon_url,
@@ -30,13 +31,19 @@ from db import (
     backfill_battle_detail_user_row_ids,
     count_battles,
     count_ephemeral_battles,
+    create_squad,
     delete_ephemeral_battles,
+    delete_highlight,
+    delete_squad,
     get_battle_by_game_id,
     get_conn,
     get_user,
     get_user_by_game_tag,
     init_db,
+    insert_highlight,
     list_battle_details,
+    list_highlights,
+    list_squads,
     list_users,
     query_battles_page,
     query_battles_rich_page,
@@ -94,10 +101,47 @@ app = Flask(__name__)
 CORS(app)
 
 
+def _game_creation_bounds_from_request() -> tuple[int | None, int | None]:
+    """Query：game_creation_from / game_creation_to 或 time_from / time_to，毫秒（与 battle.game_creation / LCU gameCreation 一致）。"""
+
+    def _parse(*keys: str) -> int | None:
+        for k in keys:
+            v = request.args.get(k)
+            if v is None or str(v).strip() == "":
+                continue
+            try:
+                return int(float(str(v).strip()))
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    lo = _parse("game_creation_from", "time_from")
+    hi = _parse("game_creation_to", "time_to")
+    if lo is not None and hi is not None and lo > hi:
+        lo, hi = hi, lo
+    return lo, hi
+
+
+def _time_filter_kwargs() -> dict[str, Any]:
+    lo, hi = _game_creation_bounds_from_request()
+    return {"game_creation_from": lo, "game_creation_to": hi}
+
+
 def ok(data=None, **extra):
-    body = {"ok": True}
+    body: dict[str, Any] = {"ok": True}
+    lo, hi = _game_creation_bounds_from_request()
+    tf: dict[str, Any] | None = None
+    if lo is not None or hi is not None:
+        tf = {"game_creation_from": lo, "game_creation_to": hi}
     if data is not None:
-        body["data"] = data
+        if isinstance(data, dict) and tf is not None:
+            body["data"] = {**data, "time_filter": tf}
+        else:
+            body["data"] = data
+            if tf is not None and not isinstance(data, dict):
+                body["time_filter"] = tf
+    elif tf is not None:
+        body["time_filter"] = tf
     body.update(extra)
     return jsonify(body)
 
@@ -385,6 +429,7 @@ def api_user_stats_by_riot():
         int(u["id"]),
         mode_bucket=_mode_query_param(),
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -409,6 +454,7 @@ def api_user_trends_by_riot():
         mode_bucket=_mode_query_param(),
         window=window,
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -433,6 +479,7 @@ def api_user_heroes_by_riot():
         min_games=min_games,
         mode_bucket=_mode_query_param(),
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -471,7 +518,10 @@ def api_meta_tencent_servers():
 def api_meta_champions_played():
     """已绑定玩家使用过的英雄列表（含全局出场次数），随 mode 筛选玩法桶。"""
     data = analysis.distinct_played_champions(
-        DB_PATH, mode_bucket=_mode_query_param(), include_ephemeral=_include_ephemeral_query()
+        DB_PATH,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -493,6 +543,7 @@ def api_heroes_by_champion():
         min_games=min_games,
         mode_bucket=_mode_query_param(),
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -1007,7 +1058,11 @@ def api_cache_sync():
 @app.get("/api/users/<int:user_id>/stats")
 def api_user_stats(user_id: int):
     data = analysis.personal_stats(
-        DB_PATH, user_id, mode_bucket=_mode_query_param(), include_ephemeral=_include_ephemeral_query()
+        DB_PATH,
+        user_id,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -1021,6 +1076,7 @@ def api_user_trends(user_id: int):
         mode_bucket=_mode_query_param(),
         window=window,
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -1037,7 +1093,12 @@ def api_stats_duo():
         return fail("请提供 user_a 与 user_b（绑定用户的数字 id）", code="validation")
     mode = game_modes.normalize_mode_arg(request.args.get("mode") or "sr_like")
     data = analysis.duo_same_team_stats(
-        DB_PATH, ua, ub, mode_bucket=mode, include_ephemeral=_include_ephemeral_query()
+        DB_PATH,
+        ua,
+        ub,
+        mode_bucket=mode,
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     if not data.pop("ok", True):
         return fail(str(data.get("error") or "失败"), code="validation")
@@ -1071,6 +1132,7 @@ def api_rankings():
         limit=limit,
         mode_bucket=_mode_query_param(),
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -1084,6 +1146,7 @@ def api_user_heroes(user_id: int):
         min_games=min_games,
         mode_bucket=_mode_query_param(),
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
 
@@ -1096,8 +1159,283 @@ def api_party():
         min_games=min_games,
         mode_bucket=_mode_query_param(),
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
     )
     return ok(data)
+
+
+@app.get("/api/fun/war-criminal-ranking")
+def api_fun_war_criminal():
+    min_games = int(request.args.get("min_games") or 8)
+    limit = int(request.args.get("limit") or 20)
+    data = fun_analysis.war_criminal_ranking(
+        DB_PATH,
+        min_games=min_games,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        limit=limit,
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/fun/carry-me-ranking")
+def api_fun_carry_me():
+    min_wins = int(request.args.get("min_wins") or 5)
+    limit = int(request.args.get("limit") or 20)
+    data = fun_analysis.carry_me_ranking(
+        DB_PATH,
+        min_wins=min_wins,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        limit=limit,
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/fun/feed-index")
+def api_fun_feed():
+    min_games = int(request.args.get("min_games") or 8)
+    threshold = int(request.args.get("deaths_threshold") or 8)
+    limit = int(request.args.get("limit") or 20)
+    data = fun_analysis.feed_index_ranking(
+        DB_PATH,
+        min_games=min_games,
+        deaths_feed_threshold=threshold,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        limit=limit,
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/fun/lane-conflicts")
+def api_fun_lane_conflicts():
+    data = fun_analysis.lane_conflict_stats(
+        DB_PATH,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/fun/streaks")
+def api_fun_streaks():
+    raw = request.args.get("user_ids") or ""
+    try:
+        user_ids = [int(x.strip()) for x in raw.split(",") if x.strip()]
+    except ValueError:
+        return fail("user_ids 应为逗号分隔数字", code="validation")
+    data = fun_analysis.party_streaks_for_users(
+        DB_PATH,
+        user_ids,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    if not data.pop("ok", True):
+        return fail(str(data.get("error") or "参数错误"), code="validation")
+    return ok(data)
+
+
+@app.get("/api/fun/duo-synergy")
+def api_fun_duo_synergy():
+    try:
+        ua = int(request.args.get("user_a") or 0)
+        ub = int(request.args.get("user_b") or 0)
+    except ValueError:
+        return fail("user_a / user_b 无效", code="validation")
+    if ua <= 0 or ub <= 0:
+        return fail("请提供 user_a 与 user_b", code="validation")
+    mode = game_modes.normalize_mode_arg(request.args.get("mode") or "sr_like")
+    data = fun_analysis.duo_synergy_extended(
+        DB_PATH,
+        ua,
+        ub,
+        mode_bucket=mode,
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    if not data.pop("ok", True):
+        return fail(str(data.get("error") or "失败"), code="validation")
+    return ok(data)
+
+
+@app.get("/api/fun/duo-debt")
+def api_fun_duo_debt():
+    try:
+        ua = int(request.args.get("user_a") or 0)
+        ub = int(request.args.get("user_b") or 0)
+    except ValueError:
+        return fail("user_a / user_b 无效", code="validation")
+    if ua <= 0 or ub <= 0:
+        return fail("请提供 user_a 与 user_b", code="validation")
+    data = fun_analysis.duo_debt_metrics(
+        DB_PATH,
+        ua,
+        ub,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    if not data.pop("ok", True):
+        return fail(str(data.get("error") or "失败"), code="validation")
+    return ok(data)
+
+
+@app.get("/api/fun/squad-stats")
+def api_fun_squad_stats():
+    raw = request.args.get("user_ids") or ""
+    try:
+        user_ids = [int(x.strip()) for x in raw.split(",") if x.strip()]
+    except ValueError:
+        return fail("user_ids 无效", code="validation")
+    sid = request.args.get("squad_id")
+    if sid is not None and str(sid).strip() != "":
+        try:
+            squad_id = int(sid)
+        except ValueError:
+            return fail("squad_id 无效", code="validation")
+        with get_conn(DB_PATH) as conn:
+            squads = list_squads(conn)
+        match = next((s for s in squads if s["id"] == squad_id), None)
+        if not match:
+            return fail("车队不存在", code="not_found")
+        user_ids = match["user_ids"]
+    data = fun_analysis.squad_game_stats(
+        DB_PATH,
+        user_ids,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    if not data.pop("ok", True):
+        return fail(str(data.get("error") or "失败"), code="validation")
+    return ok(data)
+
+
+@app.get("/api/squads")
+def api_squads_list():
+    with get_conn(DB_PATH) as conn:
+        rows = list_squads(conn)
+    return ok({"squads": rows})
+
+
+@app.post("/api/squads")
+def api_squads_create():
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "我的车队").strip()
+    uids = body.get("user_ids") or []
+    if not isinstance(uids, list) or len(uids) < 2:
+        return fail("user_ids 至少 2 个数字 id", code="validation")
+    try:
+        ids = [int(x) for x in uids]
+    except (TypeError, ValueError):
+        return fail("user_ids 须为数字数组", code="validation")
+    with get_conn(DB_PATH) as conn:
+        sid = create_squad(conn, name, ids)
+        rows = list_squads(conn)
+    squad = next((s for s in rows if s["id"] == sid), None)
+    return ok({"squad": squad})
+
+
+@app.delete("/api/squads/<int:squad_id>")
+def api_squads_delete(squad_id: int):
+    with get_conn(DB_PATH) as conn:
+        ok_del = delete_squad(conn, squad_id)
+    if not ok_del:
+        return fail("车队不存在", code="not_found")
+    return ok({"deleted": squad_id})
+
+
+@app.get("/api/fun/daily-omen")
+def api_fun_daily_omen():
+    try:
+        uid = int(request.args.get("user_id") or 0)
+    except ValueError:
+        return fail("user_id 无效", code="validation")
+    if uid <= 0:
+        return fail("请提供 user_id", code="validation")
+    recent = int(request.args.get("recent") or 24)
+    data = fun_analysis.daily_omen(
+        DB_PATH,
+        uid,
+        include_ephemeral=_include_ephemeral_query(),
+        recent_n=recent,
+        **_time_filter_kwargs(),
+    )
+    data.pop("ok", None)
+    return ok(data)
+
+
+@app.get("/api/fun/highlights")
+def api_fun_highlights():
+    merge = (request.args.get("merge") or "1").lower() in ("1", "true", "yes")
+    limit = min(max(int(request.args.get("limit") or 40), 1), 100)
+    ie = _include_ephemeral_query()
+    manual: list[dict[str, Any]] = []
+    with get_conn(DB_PATH) as conn:
+        manual = list_highlights(conn, limit=limit)
+    out = {"manual": manual, "auto_multikills": [], "disclaimer": "名场面含手动标记与自动多杀扫描。"}
+    if merge:
+        scan = fun_analysis.multikill_scan(
+            DB_PATH,
+            limit=min(limit, 50),
+            include_ephemeral=ie,
+            **_time_filter_kwargs(),
+        )
+        out["auto_multikills"] = scan.get("items") or []
+    return ok(out)
+
+
+@app.post("/api/fun/highlights")
+def api_fun_highlights_create():
+    body = request.get_json(silent=True) or {}
+    try:
+        game_id = int(body.get("game_id") or 0)
+    except (TypeError, ValueError):
+        return fail("game_id 无效", code="validation")
+    if game_id <= 0:
+        return fail("请提供 game_id（对局 ID）", code="validation")
+    tag = str(body.get("tag") or "名场面").strip()
+    note = body.get("note")
+    uid_opt = body.get("user_id")
+    user_row_id = None
+    if uid_opt is not None and str(uid_opt).strip() != "":
+        try:
+            user_row_id = int(uid_opt)
+        except ValueError:
+            return fail("user_id 无效", code="validation")
+    with get_conn(DB_PATH) as conn:
+        b = get_battle_by_game_id(conn, game_id)
+        if not b:
+            return fail("找不到该局（请先同步入库）", code="not_found")
+        hid = insert_highlight(
+            conn,
+            battle_id=int(b["id"]),
+            tag=tag,
+            note=str(note) if note is not None else None,
+            user_row_id=user_row_id,
+            source="manual",
+        )
+    return ok({"id": hid, "game_id": game_id})
+
+
+@app.delete("/api/fun/highlights/<int:hid>")
+def api_fun_highlights_delete(hid: int):
+    with get_conn(DB_PATH) as conn:
+        gone = delete_highlight(conn, hid)
+    if not gone:
+        return fail("记录不存在", code="not_found")
+    return ok({"deleted": hid})
+
+
+@app.get("/api/fun/comeback-status")
+def api_fun_comeback_stub():
+    return ok(fun_analysis.comeback_stub())
 
 
 @app.get("/api/overview")

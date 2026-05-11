@@ -54,6 +54,7 @@ import {
   statsIncludeEphemeralToStorage,
   statsQuery
 } from '../api/http'
+import { useStatsQueryReload } from '../composables/useStatsQueryReload'
 
 /** value 与后端 analysis.rankings / api_rankings 一致 */
 const RANK_KINDS = [
@@ -122,6 +123,8 @@ async function fetch() {
   const res = await rankings(kind.value, 30, statsQuery({ mode: mode.value }))
   if (res.ok) rows.value = res.data.rows || []
 }
+
+useStatsQueryReload(fetch)
 
 onMounted(fetch)
 </script>

@@ -92,6 +92,7 @@ import {
   statsIncludeEphemeralToStorage,
   statsQuery
 } from '../api/http'
+import { useStatsQueryReload } from '../composables/useStatsQueryReload'
 
 const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
 const minG = ref(5)
@@ -178,6 +179,14 @@ async function loadDuo() {
   }
   duo.value = res.data || {}
 }
+
+async function onStatsQueryChanged() {
+  await refreshUsers()
+  await load()
+  if (duoSelA.value && duoSelB.value) loadDuo()
+}
+
+useStatsQueryReload(onStatsQueryChanged)
 
 onMounted(async () => {
   await refreshUsers()

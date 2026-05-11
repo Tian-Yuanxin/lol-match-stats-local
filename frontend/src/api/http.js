@@ -6,6 +6,50 @@ const http = axios.create({
 })
 
 const STATS_INCLUDE_EPHEMERAL_KEY = 'lol_stats_include_ephemeral'
+const STATS_TIME_FROM_KEY = 'lol_stats_game_creation_from'
+const STATS_TIME_TO_KEY = 'lol_stats_game_creation_to'
+
+/** 时间范围：毫秒时间戳，与后端 battle.game_creation / LCU gameCreation 一致；未设置则不传参 */
+export function statsTimeRangeFromStorage() {
+  try {
+    const a = sessionStorage.getItem(STATS_TIME_FROM_KEY)
+    const b = sessionStorage.getItem(STATS_TIME_TO_KEY)
+    const from = a != null && a !== '' ? Number(a) : null
+    const to = b != null && b !== '' ? Number(b) : null
+    return {
+      game_creation_from: Number.isFinite(from) ? Math.floor(from) : null,
+      game_creation_to: Number.isFinite(to) ? Math.floor(to) : null
+    }
+  } catch {
+    return { game_creation_from: null, game_creation_to: null }
+  }
+}
+
+export function statsTimeRangeToStorage(fromMs, toMs) {
+  try {
+    if (fromMs == null || fromMs === '' || !Number.isFinite(Number(fromMs))) {
+      sessionStorage.removeItem(STATS_TIME_FROM_KEY)
+    } else {
+      sessionStorage.setItem(STATS_TIME_FROM_KEY, String(Math.floor(Number(fromMs))))
+    }
+    if (toMs == null || toMs === '' || !Number.isFinite(Number(toMs))) {
+      sessionStorage.removeItem(STATS_TIME_TO_KEY)
+    } else {
+      sessionStorage.setItem(STATS_TIME_TO_KEY, String(Math.floor(Number(toMs))))
+    }
+  } catch {
+    /* ignore */
+  }
+  dispatchStatsQueryChanged()
+}
+
+function dispatchStatsQueryChanged() {
+  try {
+    window.dispatchEvent(new CustomEvent('lol-stats-query-changed'))
+  } catch {
+    /* ignore */
+  }
+}
 
 /** 是否与 sessionStorage 同步「统计含会话缓存」勾选（各页共用） */
 export function statsIncludeEphemeralFromStorage() {
@@ -29,6 +73,9 @@ export function statsIncludeEphemeralToStorage(on) {
 export function statsQuery(extra = {}) {
   const q = { ...extra }
   if (statsIncludeEphemeralFromStorage()) q.include_ephemeral = true
+  const tr = statsTimeRangeFromStorage()
+  if (tr.game_creation_from != null) q.game_creation_from = tr.game_creation_from
+  if (tr.game_creation_to != null) q.game_creation_to = tr.game_creation_to
   return q
 }
 
@@ -184,5 +231,99 @@ export async function battlesRich(page, limit, focusUserId) {
 /** 单局详情（与 rich 列表展开一致） */
 export async function gameDetails(gameId) {
   const { data } = await http.get(`/games/${gameId}/details`)
+  return data
+}
+
+/** --- 开黑趣味（/api/fun）--- */
+export async function funWarCriminal(extra = {}) {
+  const { data } = await http.get('/fun/war-criminal-ranking', { params: statsQuery(extra) })
+  return data
+}
+
+export async function funCarryMe(extra = {}) {
+  const { data } = await http.get('/fun/carry-me-ranking', { params: statsQuery(extra) })
+  return data
+}
+
+export async function funFeedIndex(extra = {}) {
+  const { data } = await http.get('/fun/feed-index', { params: statsQuery(extra) })
+  return data
+}
+
+export async function funLaneConflicts(extra = {}) {
+  const { data } = await http.get('/fun/lane-conflicts', { params: statsQuery(extra) })
+  return data
+}
+
+export async function funStreaks(userIds, extra = {}) {
+  const ids = Array.isArray(userIds) ? userIds.join(',') : String(userIds || '')
+  const { data } = await http.get('/fun/streaks', { params: statsQuery({ user_ids: ids, ...extra }) })
+  return data
+}
+
+export async function funDuoSynergy(userA, userB, extra = {}) {
+  const { data } = await http.get('/fun/duo-synergy', {
+    params: statsQuery({ user_a: userA, user_b: userB, ...extra })
+  })
+  return data
+}
+
+export async function funDuoDebt(userA, userB, extra = {}) {
+  const { data } = await http.get('/fun/duo-debt', {
+    params: statsQuery({ user_a: userA, user_b: userB, ...extra })
+  })
+  return data
+}
+
+export async function funSquadStats(userIds, extra = {}) {
+  const ids = Array.isArray(userIds) ? userIds.join(',') : String(userIds || '')
+  const { data } = await http.get('/fun/squad-stats', { params: statsQuery({ user_ids: ids, ...extra }) })
+  return data
+}
+
+export async function funSquadStatsById(squadId, extra = {}) {
+  const { data } = await http.get('/fun/squad-stats', {
+    params: statsQuery({ squad_id: squadId, ...extra })
+  })
+  return data
+}
+
+export async function listSquads() {
+  const { data } = await http.get('/squads')
+  return data
+}
+
+export async function createSquad(body) {
+  const { data } = await http.post('/squads', body)
+  return data
+}
+
+export async function deleteSquad(id) {
+  const { data } = await http.delete(`/squads/${id}`)
+  return data
+}
+
+export async function funDailyOmen(userId, extra = {}) {
+  const { data } = await http.get('/fun/daily-omen', { params: statsQuery({ user_id: userId, ...extra }) })
+  return data
+}
+
+export async function funHighlights(extra = {}) {
+  const { data } = await http.get('/fun/highlights', { params: statsQuery(extra) })
+  return data
+}
+
+export async function createHighlight(body) {
+  const { data } = await http.post('/fun/highlights', body)
+  return data
+}
+
+export async function deleteHighlight(id) {
+  const { data } = await http.delete(`/fun/highlights/${id}`)
+  return data
+}
+
+export async function funComebackStatus() {
+  const { data } = await http.get('/fun/comeback-status')
   return data
 }

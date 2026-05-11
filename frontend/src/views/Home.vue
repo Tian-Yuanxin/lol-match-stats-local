@@ -23,6 +23,10 @@
         <div class="muted">开黑对局数（去重，当前口径）：{{ overview.bound_party_battles ?? 0 }}</div>
         <div>整体胜率：<strong>{{ overview.overall_win_rate ?? 0 }}%</strong></div>
         <div class="muted">口径：{{ overview.mode_label || mode }}</div>
+        <div v-if="overview.time_filter" class="muted">
+          时间筛选：{{ fmtTs(overview.time_filter.game_creation_from) }} —
+          {{ fmtTs(overview.time_filter.game_creation_to) }}
+        </div>
         <div v-if="overview.stats_include_ephemeral" class="muted">
           提示：总览与曲线已计入会话缓存局；取消勾选后仅看永久入库。
         </div>
@@ -52,6 +56,7 @@ import {
   statsIncludeEphemeralToStorage,
   statsQuery
 } from '../api/http'
+import { useStatsQueryReload } from '../composables/useStatsQueryReload'
 
 const mode = ref('all')
 const includeCacheStats = ref(statsIncludeEphemeralFromStorage())
@@ -99,6 +104,14 @@ async function load() {
 function onResize() {
   chart && chart.resize()
 }
+
+function fmtTs(ms) {
+  if (ms == null || ms === '') return '—'
+  const n = Number(ms)
+  return Number.isFinite(n) ? new Date(n).toLocaleString() : '—'
+}
+
+useStatsQueryReload(load)
 
 onMounted(() => {
   load()

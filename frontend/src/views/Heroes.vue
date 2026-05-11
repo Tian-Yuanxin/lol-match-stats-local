@@ -173,6 +173,7 @@ import {
   statsIncludeEphemeralToStorage,
   statsQuery
 } from '../api/http'
+import { useStatsQueryReload } from '../composables/useStatsQueryReload'
 import ChampionIcon from '../components/ChampionIcon.vue'
 import { formatStatCompact, formatPercentFixed, formatPercentTwoDecimals } from '../utils/formatStatCompact'
 
@@ -344,6 +345,15 @@ async function load() {
 function onResize() {
   chart && chart.resize()
 }
+
+async function onStatsQueryChanged() {
+  await refreshUsers()
+  await refreshChampionsPlayed()
+  if (selection.value) await load()
+  if (byChampionId.value) await loadByChampion()
+}
+
+useStatsQueryReload(onStatsQueryChanged)
 
 watch(mode, () => {
   if (selection.value) load()

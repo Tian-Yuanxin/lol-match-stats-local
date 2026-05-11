@@ -57,6 +57,46 @@ def _battle_table_persistent_filter(include_ephemeral: bool) -> str:
     return " WHERE COALESCE(ephemeral, 0) = 0"
 
 
+def _battle_join_time_sql(game_creation_from: int | None, game_creation_to: int | None, alias: str = "b") -> str:
+    """接在 JOIN battle <alias> ON ... = *.battle_id 同一条件末尾（与 ephemeral 并列）。"""
+    frag = ""
+    if game_creation_from is not None:
+        frag += f" AND {alias}.game_creation >= ?"
+    if game_creation_to is not None:
+        frag += f" AND {alias}.game_creation <= ?"
+    return frag
+
+
+def _battle_time_params(game_creation_from: int | None, game_creation_to: int | None) -> list[int]:
+    p: list[int] = []
+    if game_creation_from is not None:
+        p.append(int(game_creation_from))
+    if game_creation_to is not None:
+        p.append(int(game_creation_to))
+    return p
+
+
+def _battle_table_time_where(
+    include_ephemeral: bool,
+    game_creation_from: int | None,
+    game_creation_to: int | None,
+) -> tuple[str, list[int]]:
+    """用于 SELECT COUNT(*) FROM battle …（无表别名）。"""
+    clauses: list[str] = []
+    params: list[int] = []
+    if not include_ephemeral:
+        clauses.append("COALESCE(ephemeral, 0) = 0")
+    if game_creation_from is not None:
+        clauses.append("game_creation >= ?")
+        params.append(int(game_creation_from))
+    if game_creation_to is not None:
+        clauses.append("game_creation <= ?")
+        params.append(int(game_creation_to))
+    if not clauses:
+        return "", []
+    return " WHERE " + " AND ".join(clauses), params
+
+
 def _lane_block_for_scope(df_scoped: pd.DataFrame, mode_bucket: str) -> tuple[list[dict[str, Any]] | None, str | None]:
     """
     分路统计仅适用于召唤师峡谷。
@@ -82,11 +122,19 @@ def _lane_block_for_scope(df_scoped: pd.DataFrame, mode_bucket: str) -> tuple[li
 
 
 def personal_stats(
-    db_path: Path, user_id: int, mode_bucket: str = "all", *, include_ephemeral: bool = False
+    db_path: Path,
+    user_id: int,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """单玩家基础统计 + MVP + 位置评分（分路仅峡谷）。include_ephemeral=True 时含会话缓存局。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT d.id, d.battle_id, d.user_row_id, d.puuid, d.summoner_display,
            d.champion_id, d.champion_name, d.team_id, d.lane_cn,
@@ -95,10 +143,11 @@ def personal_stats(
            d.team_kills, d.kill_participation, d.is_mvp_approx,
            b.game_creation, b.queue_id, b.map_id, b.game_mode, b.game_duration
     FROM battle_detail d
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     JOIN user u ON u.puuid = d.puuid AND u.id = ?
     """
-    df = pd.read_sql_query(sql, _conn(db_path), params=(user_id,))
+    qparams = tuple(tp) + (user_id,) if tp else (user_id,)
+    df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {
             "user_id": user_id,
@@ -199,10 +248,14 @@ def rankings(
     mode_bucket: str = "all",
     *,
     include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """队内排行：胜率 / MVP / KDA / 场均伤害·金钱·承伤·击杀·死亡·助攻 等。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT u.id as user_id, u.display_name,
            d.kills, d.deaths, d.assists, d.win, d.is_mvp_approx,
@@ -210,9 +263,9 @@ def rankings(
            b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
     JOIN user u ON u.puuid = d.puuid
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     """
-    df = pd.read_sql_query(sql, _conn(db_path))
+    df = pd.read_sql_query(sql, _conn(db_path), params=tuple(tp) if tp else None)
     if df.empty:
         return {
             "kind": kind,
@@ -311,19 +364,24 @@ def hero_stats(
     mode_bucket: str = "all",
     *,
     include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """英雄出场与胜率 + 场均伤害/经济/视野/CSPM（时长缺失则 CSPM 为 null）。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT d.champion_id, d.champion_name, d.win,
            d.total_damage, d.gold_earned, d.vision_score, d.cs,
            b.game_duration, b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
     JOIN user u ON u.puuid = d.puuid AND u.id = ?
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     """
-    df = pd.read_sql_query(sql, _conn(db_path), params=(user_id,))
+    qparams = tuple(tp) + (user_id,) if tp else (user_id,)
+    df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {
             "user_id": user_id,
@@ -387,7 +445,12 @@ def hero_stats(
 
 
 def distinct_played_champions(
-    db_path: Path, mode_bucket: str = "all", *, include_ephemeral: bool = False
+    db_path: Path,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> list[dict[str, Any]]:
     """
     已绑定玩家（JOIN user）在库中出现过的英雄列表，可按玩法大类筛选。
@@ -395,15 +458,17 @@ def distinct_played_champions(
     """
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT d.champion_id, d.champion_name,
            b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
     JOIN user u ON u.puuid = d.puuid
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     """
     conn = _conn(db_path)
-    df = pd.read_sql_query(sql, conn)
+    df = pd.read_sql_query(sql, conn, params=tuple(tp) if tp else None)
     conn.close()
     if df.empty:
         return []
@@ -430,12 +495,16 @@ def hero_player_breakdown(
     mode_bucket: str = "all",
     *,
     include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """
     指定英雄：每个已绑定玩家在该英雄上的汇总（场次、胜率、场均 KDA/伤害等）。
     """
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT u.id as user_id, u.display_name, u.game_name, u.tag_line,
            d.champion_id, d.champion_name, d.win,
@@ -444,11 +513,12 @@ def hero_player_breakdown(
            b.game_duration, b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
     JOIN user u ON u.puuid = d.puuid
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     WHERE d.champion_id = ?
     """
     conn = _conn(db_path)
-    df = pd.read_sql_query(sql, conn, params=(int(champion_id),))
+    qparams = tuple(tp) + (int(champion_id),) if tp else (int(champion_id),)
+    df = pd.read_sql_query(sql, conn, params=qparams)
     conn.close()
 
     if df.empty:
@@ -533,25 +603,40 @@ def hero_player_breakdown(
 
 
 def party_stats(
-    db_path: Path, min_games: int = 5, mode_bucket: str = "all", *, include_ephemeral: bool = False
+    db_path: Path,
+    min_games: int = 5,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """
     开黑组合：每场、每支队伍只计一条——「该队本局全部已绑定队友」组成的集合。
     """
     mode_bucket = normalize_mode_arg(mode_bucket)
     conn = _conn(db_path)
-    bw = _battle_table_persistent_filter(include_ephemeral)
+    bw_suffix, bw_params = _battle_table_time_where(
+        include_ephemeral, game_creation_from, game_creation_to
+    )
     eph = _battle_ephemeral_join(include_ephemeral)
-    total_battles_in_db = int(pd.read_sql_query(f"SELECT COUNT(*) AS c FROM battle{bw}", conn)["c"].iloc[0])
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
+    total_battles_in_db = int(
+        pd.read_sql_query(f"SELECT COUNT(*) AS c FROM battle{bw_suffix}", conn, params=bw_params)[
+            "c"
+        ].iloc[0]
+    )
     battles_with_any_bound = int(
         pd.read_sql_query(
             f"""
             SELECT COUNT(DISTINCT d.battle_id) AS c
             FROM battle_detail d
             JOIN user u ON u.puuid = d.puuid
-            JOIN battle b ON b.id = d.battle_id{eph}
+            JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
             """,
             conn,
+            params=tuple(tp) if tp else None,
         )["c"].iloc[0]
     )
 
@@ -559,10 +644,10 @@ def party_stats(
     SELECT b.game_id, b.id as battle_id, u.id as bound_user_id, d.team_id, d.win,
            b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     JOIN user u ON u.puuid = d.puuid
     """
-    df = pd.read_sql_query(sql, conn)
+    df = pd.read_sql_query(sql, conn, params=tuple(tp) if tp else None)
     conn.close()
 
     filtered_note = None
@@ -684,28 +769,43 @@ def _party_stats_reconciliation_notes() -> list[str]:
     ]
 
 
-def overview(db_path: Path, mode_bucket: str = "all", *, include_ephemeral: bool = False) -> dict[str, Any]:
+def overview(
+    db_path: Path,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> dict[str, Any]:
     """首页总览：每场对局仅统计一行（避免多名绑定玩家重复计数）。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
     eph2 = _battle_ephemeral_join(include_ephemeral, "b2")
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tfrag2 = _battle_join_time_sql(game_creation_from, game_creation_to, "b2")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT b.game_creation, d.win, b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     JOIN user u ON u.puuid = d.puuid
     WHERE d.id = (
         SELECT MIN(d2.id) FROM battle_detail d2
         JOIN user u2 ON u2.puuid = d2.puuid
-        JOIN battle b2 ON b2.id = d2.battle_id{eph2}
+        JOIN battle b2 ON b2.id = d2.battle_id{eph2}{tfrag2}
         WHERE d2.battle_id = d.battle_id
     )
     ORDER BY b.game_creation ASC
     """
     conn_counts = _conn(db_path)
-    df = pd.read_sql_query(sql, conn_counts)
-    bw = _battle_table_persistent_filter(include_ephemeral)
-    battles = pd.read_sql_query(f"SELECT COUNT(*) as c FROM battle{bw}", conn_counts)
+    ovp = tuple(tp + tp) if tp else None
+    df = pd.read_sql_query(sql, conn_counts, params=ovp)
+    bw_suffix, bw_params = _battle_table_time_where(
+        include_ephemeral, game_creation_from, game_creation_to
+    )
+    battles = pd.read_sql_query(
+        f"SELECT COUNT(*) as c FROM battle{bw_suffix}", conn_counts, params=bw_params
+    )
     ephemeral_row = pd.read_sql_query(
         "SELECT COUNT(*) as c FROM battle WHERE COALESCE(ephemeral, 0) = 1", conn_counts
     )
@@ -762,20 +862,28 @@ def overview(db_path: Path, mode_bucket: str = "all", *, include_ephemeral: bool
 
 
 def fun_extremes(
-    db_path: Path, limit: int = 5, mode_bucket: str = "all", *, include_ephemeral: bool = False
+    db_path: Path,
+    limit: int = 5,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """场均送头最多、参团率最低（绑定玩家）。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT u.display_name, u.id as user_id,
            d.deaths, d.kill_participation,
            b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
     JOIN user u ON u.puuid = d.puuid
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     """
-    df = pd.read_sql_query(sql, _conn(db_path))
+    df = pd.read_sql_query(sql, _conn(db_path), params=tuple(tp) if tp else None)
     if df.empty:
         return {
             "most_deaths_avg": [],
@@ -847,20 +955,25 @@ def personal_trends(
     window: int = 20,
     *,
     include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """滑动窗口胜率（最后一窗）、连胜连败（按时间升序）。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
     window = max(1, min(int(window), 200))
 
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT d.win, b.game_creation, b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
-    JOIN battle b ON b.id = d.battle_id{eph}
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
     JOIN user u ON u.puuid = d.puuid AND u.id = ?
     ORDER BY b.game_creation ASC
     """
-    df = pd.read_sql_query(sql, _conn(db_path), params=(user_id,))
+    qparams = tuple(tp) + (user_id,) if tp else (user_id,)
+    df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {"games": 0, "mode_bucket": mode_bucket, "stats_include_ephemeral": include_ephemeral}
 
@@ -936,6 +1049,8 @@ def duo_same_team_stats(
     mode_bucket: str = "sr_like",
     *,
     include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
 ) -> dict[str, Any]:
     """两名绑定玩家同队场次/胜率；默认仅峡谷（双排语义）。"""
     mode_bucket = normalize_mode_arg(mode_bucket)
@@ -952,14 +1067,17 @@ def duo_same_team_stats(
         return {"ok": False, "error": "需要两名不同玩家"}
 
     eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
     SELECT d1.win, b.map_id, b.queue_id, b.game_mode, b.game_creation
     FROM battle_detail d1
     JOIN battle_detail d2 ON d1.battle_id = d2.battle_id AND d1.team_id = d2.team_id
-    JOIN battle b ON b.id = d1.battle_id{eph}
+    JOIN battle b ON b.id = d1.battle_id{eph}{tfrag}
     WHERE d1.puuid = ? AND d2.puuid = ? AND d1.puuid != d2.puuid
     """
-    df = pd.read_sql_query(sql, _conn(db_path), params=(pa, pb))
+    qparams = tuple(tp) + (pa, pb) if tp else (pa, pb)
+    df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {
             "ok": True,

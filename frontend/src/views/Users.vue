@@ -75,7 +75,7 @@
             <th>显示名</th>
             <th>游戏名</th>
             <th>SGP 区服</th>
-            <th>PUUID 前缀</th>
+            <th>PUUID</th>
           </tr>
         </thead>
         <tbody>
@@ -84,7 +84,7 @@
             <td>{{ u.display_name }}</td>
             <td>{{ u.game_name || u.summoner_name }} {{ u.tag_line ? '#' + u.tag_line : '' }}</td>
             <td class="muted">{{ u.sgp_server_id || '—' }}</td>
-            <td class="muted">{{ (u.puuid || '').slice(0, 8) }}…</td>
+            <td class="muted puuid-cell">{{ u.puuid || '—' }}</td>
           </tr>
         </tbody>
       </table>

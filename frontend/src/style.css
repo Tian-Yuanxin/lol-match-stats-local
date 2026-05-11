@@ -125,6 +125,13 @@ td {
   font-size: 13px;
 }
 
+/* 玩家管理等表格中的完整 PUUID */
+.puuid-cell {
+  word-break: break-all;
+  font-family: ui-monospace, Consolas, 'Courier New', monospace;
+  font-size: 12px;
+}
+
 .chart {
   width: 100%;
   height: 280px;

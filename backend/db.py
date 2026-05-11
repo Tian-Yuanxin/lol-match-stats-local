@@ -72,6 +72,34 @@ CREATE TABLE IF NOT EXISTS battle_detail (
 
 CREATE INDEX IF NOT EXISTS idx_detail_user ON battle_detail(user_row_id);
 CREATE INDEX IF NOT EXISTS idx_detail_battle ON battle_detail(battle_id);
+
+CREATE TABLE IF NOT EXISTS squad (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS squad_member (
+    squad_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (squad_id, user_id),
+    FOREIGN KEY (squad_id) REFERENCES squad(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS highlight (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    battle_id INTEGER NOT NULL,
+    user_row_id INTEGER,
+    tag TEXT NOT NULL,
+    note TEXT,
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (battle_id) REFERENCES battle(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_row_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_highlight_battle ON highlight(battle_id);
 """
 
 
@@ -104,6 +132,7 @@ def init_db(db_path: Path) -> None:
         ensure_battle_detail_schema(conn)
         ensure_user_schema(conn)
         ensure_battle_ephemeral_schema(conn)
+        ensure_fun_tables(conn)
         conn.commit()
 
 
@@ -411,3 +440,119 @@ def delete_all_data(conn: sqlite3.Connection) -> None:
     """清空战绩（保留用户表可单独扩展；此处删除 battle 级联 detail）。"""
     conn.execute("DELETE FROM battle_detail")
     conn.execute("DELETE FROM battle")
+
+
+def ensure_fun_tables(conn: sqlite3.Connection) -> None:
+    """旧库补建 squad / highlight（若 INIT 已执行可无操作）。"""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS squad (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS squad_member (
+            squad_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            PRIMARY KEY (squad_id, user_id),
+            FOREIGN KEY (squad_id) REFERENCES squad(id) ON DELETE CASCADE,
+            FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS highlight (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            battle_id INTEGER NOT NULL,
+            user_row_id INTEGER,
+            tag TEXT NOT NULL,
+            note TEXT,
+            source TEXT NOT NULL DEFAULT 'manual',
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (battle_id) REFERENCES battle(id) ON DELETE CASCADE,
+            FOREIGN KEY (user_row_id) REFERENCES user(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_highlight_battle ON highlight(battle_id);
+        """
+    )
+
+
+def list_squads(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    ensure_fun_tables(conn)
+    squads = conn.execute("SELECT * FROM squad ORDER BY id").fetchall()
+    out: list[dict[str, Any]] = []
+    for s in squads:
+        sid = int(s["id"])
+        mem = conn.execute(
+            "SELECT user_id FROM squad_member WHERE squad_id = ? ORDER BY user_id",
+            (sid,),
+        ).fetchall()
+        out.append(
+            {
+                "id": sid,
+                "name": s["name"],
+                "created_at": s["created_at"],
+                "user_ids": [int(r["user_id"]) for r in mem],
+            }
+        )
+    return out
+
+
+def create_squad(conn: sqlite3.Connection, name: str, user_ids: list[int]) -> int:
+    ensure_fun_tables(conn)
+    cur = conn.execute("INSERT INTO squad (name) VALUES (?)", (name.strip() or "车队",))
+    sid = int(cur.lastrowid)
+    for uid in sorted(set(int(x) for x in user_ids if int(x) > 0)):
+        conn.execute(
+            "INSERT OR IGNORE INTO squad_member (squad_id, user_id) VALUES (?, ?)",
+            (sid, uid),
+        )
+    return sid
+
+
+def delete_squad(conn: sqlite3.Connection, squad_id: int) -> bool:
+    ensure_fun_tables(conn)
+    cur = conn.execute("DELETE FROM squad WHERE id = ?", (int(squad_id),))
+    return int(cur.rowcount or 0) > 0
+
+
+def insert_highlight(
+    conn: sqlite3.Connection,
+    *,
+    battle_id: int,
+    tag: str,
+    note: str | None = None,
+    user_row_id: int | None = None,
+    source: str = "manual",
+) -> int:
+    ensure_fun_tables(conn)
+    cur = conn.execute(
+        """
+        INSERT INTO highlight (battle_id, user_row_id, tag, note, source)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (int(battle_id), user_row_id, tag.strip(), (note or "").strip() or None, source),
+    )
+    return int(cur.lastrowid)
+
+
+def delete_highlight(conn: sqlite3.Connection, highlight_id: int) -> bool:
+    ensure_fun_tables(conn)
+    cur = conn.execute("DELETE FROM highlight WHERE id = ?", (int(highlight_id),))
+    return int(cur.rowcount or 0) > 0
+
+
+def list_highlights(
+    conn: sqlite3.Connection, *, limit: int = 50
+) -> list[dict[str, Any]]:
+    ensure_fun_tables(conn)
+    limit = max(1, min(int(limit), 200))
+    rows = conn.execute(
+        """
+        SELECT h.id, h.battle_id, h.user_row_id, h.tag, h.note, h.source, h.created_at,
+               b.game_id, b.game_creation
+        FROM highlight h
+        JOIN battle b ON b.id = h.battle_id
+        ORDER BY h.id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]

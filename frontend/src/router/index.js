@@ -7,6 +7,7 @@ import Rankings from '../views/Rankings.vue'
 import Heroes from '../views/Heroes.vue'
 import Party from '../views/Party.vue'
 import Battles from '../views/Battles.vue'
+import Fun from '../views/Fun.vue'
 
 export default createRouter({
   history: createWebHistory(),
@@ -18,6 +19,7 @@ export default createRouter({
     { path: '/rankings', name: 'rankings', component: Rankings },
     { path: '/heroes', name: 'heroes', component: Heroes },
     { path: '/party', name: 'party', component: Party },
-    { path: '/battles', name: 'battles', component: Battles }
+    { path: '/battles', name: 'battles', component: Battles },
+    { path: '/fun', name: 'fun', component: Fun }
   ]
 })
