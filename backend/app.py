@@ -21,6 +21,8 @@ from flask_cors import CORS
 import analysis
 import fun_analysis
 import game_modes
+from llm_chat import run_llm_chat_turns
+from llm_tools import TOOL_DEFINITIONS, flask_test_client_getter
 from champions import (
     communitydragon_champion_icon_url,
     ddragon_champion_icon_url,
@@ -1541,6 +1543,92 @@ def api_cache_clear_all():
     with get_conn(DB_PATH) as conn:
         n = delete_ephemeral_battles(conn)
     return ok({"deleted_battles": n})
+
+
+@app.get("/api/llm/tools")
+def api_llm_tools():
+    """
+    返回 OpenAI Chat Completions 请求体中 `tools` 字段应填入的数组：
+    每项为 { "type": "function", "function": { "name", "description", "parameters" } }。
+    """
+    return ok({"tools": TOOL_DEFINITIONS})
+
+
+@app.get("/api/llm/chat/spec")
+def api_llm_chat_spec():
+    """本服务对话接口的请求/响应形状说明（不含密钥）。"""
+    return ok(
+        {
+            "endpoint": "POST /api/llm/chat",
+            "upstream_format": "OpenAI Chat Completions（tools + tool_calls 循环由服务端代跑）",
+            "request_body": {
+                "messages": "必填，OpenAI 风格 role/content；可含 assistant.tool_calls 与 tool 角色回传",
+                "time_range_override": "可选，合并进各工具查询：game_creation_from/to（毫秒）、mode、include_ephemeral",
+                "system_prompt": "可选，覆盖默认系统提示",
+                "debug": "可选 bool，为 true 时在成功响应中附带 debug_rounds",
+            },
+            "response_body": {
+                "ok": "bool",
+                "answer": "最终 assistant 文本",
+                "debug_rounds": "仅 debug 时",
+                "error": "失败时",
+            },
+            "tools_endpoint": "GET /api/llm/tools（响应 data.tools 即 OpenAI tools 数组）",
+            "tool_count": len(TOOL_DEFINITIONS),
+        }
+    )
+
+
+@app.post("/api/llm/chat")
+def api_llm_chat():
+    """
+    LLM 多轮工具调用：服务端请求 OpenAI-compatible Chat Completions，工具通过 HTTP 访问本机统计 API。
+
+    PowerShell curl 示例（见 backend/llm_chat.py 顶部注释的 JSON 转义说明）。
+
+    Body: { "messages": [...], "time_range_override"?: { game_creation_from?, game_creation_to?, mode?, include_ephemeral? }, "debug"?: bool }
+    """
+    payload = request.get_json(silent=True) or {}
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return fail("messages 须为非空数组", code="validation")
+
+    tro = payload.get("time_range_override")
+    debug = bool(payload.get("debug"))
+    raw_sys = payload.get("system_prompt")
+    system_prompt = str(raw_sys).strip() if raw_sys else None
+
+    try:
+        out = run_llm_chat_turns(
+            messages,
+            time_range_override=tro if isinstance(tro, dict) else None,
+            system_prompt=system_prompt,
+            debug=debug,
+            http_get=flask_test_client_getter(app),
+        )
+    except requests.HTTPError as e:
+        logger.warning("LLM chat HTTPError: %s", e)
+        return fail(f"上游 LLM 请求失败: {e}", code="llm_upstream", status=502)
+    except Exception as e:
+        logger.warning("LLM chat 失败: %s", e)
+        return fail(str(e), code="llm", status=502)
+
+    if not out.get("ok"):
+        code = "llm_config" if "API_KEY" in str(out.get("error") or "") else "llm"
+        st = 503 if code == "llm_config" else 500
+        return jsonify(
+            {
+                "ok": False,
+                "error": out.get("error"),
+                "answer": out.get("answer", ""),
+                "debug_rounds": out.get("debug_rounds"),
+            }
+        ), st
+
+    body: dict[str, Any] = {"ok": True, "answer": out.get("answer", "")}
+    if debug and out.get("debug_rounds") is not None:
+        body["debug_rounds"] = out["debug_rounds"]
+    return jsonify(body)
 
 
 _EXPORT_DETAIL_SQL = """

@@ -15,7 +15,7 @@
         <button type="button" class="gf-chip" @click="presetLast24h">最近24小时</button>
       </div>
       <p class="muted gf-hint">
-        仅作用于统计接口（总览、排行榜、个人、开黑、整活等）；时间按本机浏览器时区转为毫秒，与客户端对局时间一致。
+        仅作用于统计接口（总览、排行榜、个人、开黑、整活等）；时间按本机浏览器时区转为毫秒，与客户端对局时间一致。「今晚」：≥ 当日 18:00 为当晚进行中（当日 18:00 至今）；0:00–4:00 仍算昨夜延续（昨 18:00 至今）；4:00–18:00 为昨夜已结束（昨 18:00 至今日 4:00）。
       </p>
     </div>
     <nav class="nav">
@@ -84,13 +84,30 @@ function presetToday() {
 
 function presetTonight() {
   const now = new Date()
-  const six = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18, 0, 0, 0)
-  if (now.getTime() < six.getTime()) {
-    presetToday()
-    return
+  const y = now.getFullYear()
+  const m = now.getMonth()
+  const d = now.getDate()
+  const t = now.getTime()
+  const todayStart = new Date(y, m, d, 0, 0, 0, 0)
+  const todayFour = new Date(y, m, d, 4, 0, 0, 0)
+  const todayEighteen = new Date(y, m, d, 18, 0, 0, 0)
+  const yesterdayEighteen = new Date(y, m, d - 1, 18, 0, 0, 0)
+
+  let fromMs
+  let toMs
+  if (t >= todayStart.getTime() && t < todayFour.getTime()) {
+    fromMs = yesterdayEighteen.getTime()
+    toMs = t
+  } else if (t >= todayFour.getTime() && t < todayEighteen.getTime()) {
+    fromMs = yesterdayEighteen.getTime()
+    toMs = todayFour.getTime()
+  } else {
+    fromMs = todayEighteen.getTime()
+    toMs = t
   }
-  fromLocal.value = msToDatetimeLocal(six.getTime())
-  toLocal.value = msToDatetimeLocal(now.getTime())
+
+  fromLocal.value = msToDatetimeLocal(fromMs)
+  toLocal.value = msToDatetimeLocal(toMs)
   applyRange()
 }
 

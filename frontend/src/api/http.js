@@ -327,3 +327,24 @@ export async function funComebackStatus() {
   const { data } = await http.get('/fun/comeback-status')
   return data
 }
+
+/** OpenAI 风格 tools 定义（与 Chat Completions 的 tools 字段结构一致） */
+export async function getLlmTools() {
+  const { data } = await http.get('/llm/tools')
+  return data
+}
+
+/** 本服务 LLM 对话接口说明（无密钥） */
+export async function getLlmChatSpec() {
+  const { data } = await http.get('/llm/chat/spec')
+  return data
+}
+
+/**
+ * LLM 对话：服务端走 OpenAI-compatible Chat Completions + 工具循环。
+ * @param {{ messages: Array<{role:string,content?:string,tool_calls?:unknown,tool_call_id?:string}>, time_range_override?: Record<string, unknown>, system_prompt?: string, debug?: boolean }} body
+ */
+export async function postLlmChat(body) {
+  const { data } = await http.post('/llm/chat', body, { timeout: 300000 })
+  return data
+}
