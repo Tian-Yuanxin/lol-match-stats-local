@@ -6,6 +6,10 @@
     </p>
 
     <div class="card toolbar">
+      <label>玩法筛选</label>
+      <select v-model="mode" @change="onFilterChange">
+        <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
+      </select>
       <label>焦点玩家（可选）</label>
       <select v-model="focusSelection" @change="onFilterChange">
         <option value="">未指定（每局显示首个已绑定参与者）</option>
@@ -39,9 +43,11 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { battlesRich, listUsers } from '../api/http'
+import { battlesRich, listUsers, MODE_OPTIONS, statsQuery } from '../api/http'
+import { useStatsQueryReload } from '../composables/useStatsQueryReload'
 import BattleHistoryCard from '../components/BattleHistoryCard.vue'
 
+const mode = ref('all')
 const users = ref([])
 const focusSelection = ref('')
 const page = ref(1)
@@ -78,7 +84,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const res = await battlesRich(page.value, limit.value, focusUserId.value)
+    const res = await battlesRich(
+      page.value,
+      limit.value,
+      focusUserId.value,
+      statsQuery({ mode: mode.value })
+    )
     if (!res.ok) {
       error.value = res.error || '加载失败'
       items.value = []
@@ -116,6 +127,8 @@ function goNext() {
   page.value += 1
   load()
 }
+
+useStatsQueryReload(load)
 
 onMounted(async () => {
   await refreshUsers()

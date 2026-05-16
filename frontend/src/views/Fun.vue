@@ -127,7 +127,8 @@
     </section>
 
     <section class="card">
-      <h2>抢位置冲突（同 lane_cn）</h2>
+      <h2>抢位置冲突（仅召唤师峡谷）</h2>
+      <p v-if="lane.message" class="muted">{{ lane.message }}</p>
       <p class="muted">{{ lane.legend }}</p>
       <p>冲突涉及场次（估算）：<strong>{{ lane.conflict_games }}</strong></p>
       <table>
@@ -398,11 +399,12 @@ function onCacheToggle() {
 
 async function reloadRankings() {
   const q = statsQuery({ mode: mode.value })
+  const laneQ = statsQuery({ mode: 'sr_like' })
   const [rw, rc, rf, rl] = await Promise.all([
     funWarCriminal(q),
     funCarryMe(q),
     funFeedIndex(q),
-    funLaneConflicts(q)
+    funLaneConflicts(laneQ)
   ])
   if (rw.ok) war.value = rw.data || {}
   if (rc.ok) carry.value = rc.data || {}

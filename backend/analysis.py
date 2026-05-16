@@ -11,11 +11,13 @@ from typing import Any
 
 import pandas as pd
 
+from db import apply_sqlite_pragmas
 from game_modes import MODE_BUCKET_LABELS, normalize_mode_arg, resolve_mode_bucket
 
 
 def _conn(db_path: Path) -> sqlite3.Connection:
-    c = sqlite3.connect(db_path)
+    c = sqlite3.connect(db_path, timeout=60.0)
+    apply_sqlite_pragmas(c)
     return c
 
 
@@ -97,28 +99,107 @@ def _battle_table_time_where(
     return " WHERE " + " AND ".join(clauses), params
 
 
+# 召唤师峡谷传统五路（分路统计/抢位等仅在此玩法有意义）
+SR_CANONICAL_LANES = ("上单", "打野", "中单", "射手", "辅助")
+SR_LANE_DISPLAY_ORDER = SR_CANONICAL_LANES + ("灵活", "未知")
+
+
+def _filter_summoner_rift_df(df: pd.DataFrame) -> pd.DataFrame:
+    """仅保留召唤师峡谷对局（map/queue 分桶为 sr_like）。"""
+    if df.empty:
+        return df
+    if "mode_bucket" not in df.columns:
+        df = _attach_buckets(df)
+    return df[df["mode_bucket"] == "sr_like"].copy()
+
+
+def _lane_sort_key(lane: str) -> int:
+    lane = str(lane or "未知").strip() or "未知"
+    try:
+        return SR_LANE_DISPLAY_ORDER.index(lane)
+    except ValueError:
+        return len(SR_LANE_DISPLAY_ORDER)
+
+
+def _summarize_lane_games(g: pd.DataFrame) -> dict[str, Any]:
+    games = len(g)
+    wins = int(g["win"].sum()) if games else 0
+    avg_k = float(g["kills"].mean()) if games else 0.0
+    avg_d = float(g["deaths"].mean()) if games else 0.0
+    avg_a = float(g["assists"].mean()) if games else 0.0
+    kda = round((avg_k + avg_a) / max(avg_d, 0.01), 2)
+    mvp = int(g["is_mvp_approx"].sum()) if games else 0
+    return {
+        "games": games,
+        "wins": wins,
+        "losses": games - wins,
+        "win_rate": round(wins / games * 100, 2) if games else 0.0,
+        "avg_kda": kda,
+        "avg_score": round(float(g["total_player_score"].mean()), 2) if games else 0.0,
+        "mvp_rate": round(mvp / games * 100, 2) if games else 0.0,
+    }
+
+
+def _rating_meta(df: pd.DataFrame) -> dict[str, Any]:
+    """对局评分 / MVP 是否可信（依赖入库时 total_player_score > 0）。"""
+    n = len(df)
+    if n == 0:
+        return {
+            "rating_games": 0,
+            "rating_data_reliable": False,
+            "mvp_note": "暂无样本。",
+        }
+    rated = int((pd.to_numeric(df["total_player_score"], errors="coerce").fillna(0) > 0).sum())
+    reliable = rated >= max(3, n // 2)
+    mvp_note = (
+        "MVP 为「队内评分最高」近似（每场每队至多 1 人，优先 totalScoreRank=1）；"
+        "与客户端全场 MVP 徽章可能不一致。"
+        if reliable
+        else "当前样本中多数对局缺少客户端评分（totalPlayerScore 为 0），"
+        "MVP 次数与分路场均评分不可信；请重新同步战绩（SGP 会尝试 DETAILS 补分）。"
+    )
+    return {
+        "rating_games": rated,
+        "rating_data_reliable": reliable,
+        "mvp_note": mvp_note,
+    }
+
+
+def _pick_best_lane_row(lane_rows: list[dict[str, Any]], min_games: int) -> dict[str, Any] | None:
+    """在达到最少场次的分路中选胜率最高者；优先传统五路。"""
+    eligible = [r for r in lane_rows if r["games"] >= min_games and r["lane"] in SR_CANONICAL_LANES]
+    if not eligible:
+        eligible = [r for r in lane_rows if r["games"] >= min_games]
+    if not eligible:
+        return None
+    return max(eligible, key=lambda r: (r["win_rate"], r["games"], r["avg_score"]))
+
+
 def _lane_block_for_scope(df_scoped: pd.DataFrame, mode_bucket: str) -> tuple[list[dict[str, Any]] | None, str | None]:
     """
-    分路统计仅适用于召唤师峡谷。
-    mode_bucket=all 时仅用 sr_like 子集；其它非 sr 单桶返回 None + 说明。
+    个人页「各位置平均评分」：仅召唤师峡谷。
+    df_scoped 须为当前玩法筛选后的明细；非峡谷玩法筛选直接返回 None。
     """
+    mode_bucket = normalize_mode_arg(mode_bucket)
     if df_scoped.empty:
         return [], "无样本"
 
+    if mode_bucket not in ("all", "sr_like"):
+        return None, "分路统计仅适用于召唤师峡谷；大乱斗、斗魂等玩法不提供分路图。"
+
     if mode_bucket == "all":
-        sr = df_scoped[df_scoped["mode_bucket"] == "sr_like"]
-        if sr.empty:
-            return None, "当前筛选下无召唤师峡谷对局，不提供传统分路统计"
-        lane_grp = sr.groupby("lane_cn")["total_player_score"].mean().sort_values(ascending=False)
-        rank = [{"lane": k, "avg_score": round(float(v), 2)} for k, v in lane_grp.items()]
-        return rank, "分路统计仅含召唤师峡谷场次"
+        sr = _filter_summoner_rift_df(df_scoped)
+    else:
+        sr = df_scoped
 
-    if mode_bucket == "sr_like":
-        lane_grp = df_scoped.groupby("lane_cn")["total_player_score"].mean().sort_values(ascending=False)
-        rank = [{"lane": k, "avg_score": round(float(v), 2)} for k, v in lane_grp.items()]
-        return rank, None
+    if sr.empty:
+        return None, "当前筛选下无召唤师峡谷对局，不提供分路统计"
 
-    return None, "no_traditional_lanes（大乱斗/斗魂等无三路分路，勿用峡谷分路叙事）"
+    lane_grp = sr.groupby("lane_cn")["total_player_score"].mean().sort_values(ascending=False)
+    rank = [{"lane": k, "avg_score": round(float(v), 2)} for k, v in lane_grp.items()]
+    rank.sort(key=lambda x: _lane_sort_key(x["lane"]))
+    note = "分路统计仅含召唤师峡谷场次" if mode_bucket == "all" else None
+    return rank, note
 
 
 def personal_stats(
@@ -184,7 +265,10 @@ def personal_stats(
     loss_df = df_f[df_f["win"] == 0]
     loss_mvp = int(((loss_df["is_mvp_approx"] == 1)).sum()) if not loss_df.empty else 0
 
-    lane_rank, lane_note = _lane_block_for_scope(df, mode_bucket)
+    lane_rank, lane_note = _lane_block_for_scope(df_f, mode_bucket)
+    rating_meta = _rating_meta(df_f)
+    if lane_rank and not rating_meta["rating_data_reliable"]:
+        lane_note = (lane_note + "；评分数据不足，分路场均评分仅供参考。") if lane_note else "评分数据不足，分路场均评分仅供参考。"
 
     win_df = df_f[df_f["win"] == 1]
     lay_win = 0
@@ -213,8 +297,122 @@ def personal_stats(
         "mode_bucket": mode_bucket,
         "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
         "stats_include_ephemeral": include_ephemeral,
+        **rating_meta,
     }
     return out
+
+
+def lane_performance_stats(
+    db_path: Path,
+    *,
+    min_games_per_lane: int = 3,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> dict[str, Any]:
+    """
+    队内各玩家在召唤师峡谷各分路的表现（胜率/KDA/评分等），用于「谁打哪路强」。
+    仅统计 sr_like；不按其它玩法分桶。
+    """
+    min_games_per_lane = max(1, int(min_games_per_lane))
+    eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
+    sql = f"""
+    SELECT u.id AS user_id, u.display_name,
+           d.lane_cn, d.kills, d.deaths, d.assists, d.win,
+           d.total_player_score, d.is_mvp_approx,
+           b.map_id, b.queue_id, b.game_mode
+    FROM battle_detail d
+    JOIN user u ON u.puuid = d.puuid
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
+    """
+    df = pd.read_sql_query(sql, _conn(db_path), params=tuple(tp) if tp else None)
+    note = (
+        "仅统计召唤师峡谷（传统五路）。分路来自对局 API 的 individualPosition/teamPosition；"
+        f"判定「擅长分路」需该分路至少 {min_games_per_lane} 场。"
+    )
+    if df.empty:
+        return {
+            "min_games_per_lane": min_games_per_lane,
+            "mode_bucket": "sr_like",
+            "mode_label": MODE_BUCKET_LABELS["sr_like"],
+            "players": [],
+            "lane_leaders": [],
+            "note": note,
+            "stats_include_ephemeral": include_ephemeral,
+            "message": "暂无战绩样本",
+        }
+
+    df = _attach_buckets(df)
+    sr = _filter_summoner_rift_df(df)
+    if sr.empty:
+        return {
+            "min_games_per_lane": min_games_per_lane,
+            "mode_bucket": "sr_like",
+            "mode_label": MODE_BUCKET_LABELS["sr_like"],
+            "players": [],
+            "lane_leaders": [],
+            "note": note,
+            "stats_include_ephemeral": include_ephemeral,
+            "message": "暂无召唤师峡谷对局",
+        }
+
+    players_out: list[dict[str, Any]] = []
+    for (uid, name), ug in sr.groupby(["user_id", "display_name"]):
+        lane_rows: list[dict[str, Any]] = []
+        for lane, lg in ug.groupby(ug["lane_cn"].fillna("未知").astype(str)):
+            lane = str(lane).strip() or "未知"
+            row = {"lane": lane, **_summarize_lane_games(lg)}
+            lane_rows.append(row)
+        lane_rows.sort(key=lambda x: _lane_sort_key(x["lane"]))
+        best = _pick_best_lane_row(lane_rows, min_games_per_lane)
+        players_out.append(
+            {
+                "user_id": int(uid),
+                "display_name": str(name),
+                "total_sr_games": int(len(ug)),
+                "lanes": lane_rows,
+                "best_lane": best["lane"] if best else None,
+                "best_lane_win_rate": best["win_rate"] if best else None,
+                "best_lane_games": best["games"] if best else None,
+                "best_lane_avg_kda": best["avg_kda"] if best else None,
+            }
+        )
+    players_out.sort(key=lambda x: (-(x["best_lane_win_rate"] or -1), x["display_name"]))
+
+    lane_leaders: list[dict[str, Any]] = []
+    for lane in SR_CANONICAL_LANES:
+        best_p: dict[str, Any] | None = None
+        for p in players_out:
+            for row in p["lanes"]:
+                if row["lane"] != lane or row["games"] < min_games_per_lane:
+                    continue
+                if best_p is None or row["win_rate"] > best_p["win_rate"] or (
+                    row["win_rate"] == best_p["win_rate"] and row["games"] > best_p["games"]
+                ):
+                    best_p = {
+                        "lane": lane,
+                        "user_id": p["user_id"],
+                        "display_name": p["display_name"],
+                        "games": row["games"],
+                        "win_rate": row["win_rate"],
+                        "avg_kda": row["avg_kda"],
+                    }
+        if best_p:
+            lane_leaders.append(best_p)
+
+    rating_meta = _rating_meta(sr)
+    return {
+        "min_games_per_lane": min_games_per_lane,
+        "mode_bucket": "sr_like",
+        "mode_label": MODE_BUCKET_LABELS["sr_like"],
+        "players": players_out,
+        "lane_leaders": lane_leaders,
+        "note": note,
+        "stats_include_ephemeral": include_ephemeral,
+        **rating_meta,
+    }
 
 
 def _parse_damage_taken_from_stats_json(raw: Any) -> float:
@@ -228,6 +426,116 @@ def _parse_damage_taken_from_stats_json(raw: Any) -> float:
         return float(d.get("totalDamageTaken") or 0)
     except Exception:
         return 0.0
+
+
+def _five_number_summary(s: pd.Series) -> list[float]:
+    """Tukey 箱线图五数：须须端为落在围栏内的最值。"""
+    s = pd.to_numeric(s, errors="coerce").dropna()
+    if len(s) == 0:
+        return [0.0, 0.0, 0.0, 0.0, 0.0]
+    q1 = float(s.quantile(0.25))
+    med = float(s.quantile(0.5))
+    q3 = float(s.quantile(0.75))
+    iqr = q3 - q1
+    lo_fence = q1 - 1.5 * iqr
+    hi_fence = q3 + 1.5 * iqr
+    lo = float(max(s.min(), lo_fence))
+    hi = float(min(s.max(), hi_fence))
+    return [lo, q1, med, q3, hi]
+
+
+_RANKING_BOXPLOT_METRICS: tuple[tuple[str, str], ...] = (
+    ("total_damage", "单场伤害"),
+    ("gold_earned", "单场金钱"),
+    ("damage_taken", "单场承伤"),
+    ("kills", "单场击杀"),
+    ("deaths", "单场死亡"),
+    ("assists", "单场助攻"),
+    ("kda_game", "单场 KDA"),
+)
+
+
+def rankings_metric_boxplots(
+    db_path: Path,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    min_games: int = 3,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> dict[str, Any]:
+    """
+    队内各绑定玩家「单场」指标分布，供箱线图对比（与排行榜同一玩法筛选与场次口径）。
+    仅包含在当前筛选下总场次 >= min_games 的玩家。
+    """
+    mode_bucket = normalize_mode_arg(mode_bucket)
+    min_games = max(1, int(min_games))
+    eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
+    sql = f"""
+    SELECT u.id as user_id, u.display_name,
+           d.kills, d.deaths, d.assists, d.total_damage, d.gold_earned, d.stats_json,
+           b.map_id, b.queue_id, b.game_mode
+    FROM battle_detail d
+    JOIN user u ON u.puuid = d.puuid
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
+    """
+    df = pd.read_sql_query(sql, _conn(db_path), params=tuple(tp) if tp else None)
+    if df.empty:
+        return {
+            "min_games": min_games,
+            "mode_bucket": mode_bucket,
+            "stats_include_ephemeral": include_ephemeral,
+            "metrics": [],
+        }
+
+    df = _attach_buckets(df)
+    df = _scope_df(df, mode_bucket)
+    if df.empty:
+        return {
+            "min_games": min_games,
+            "mode_bucket": mode_bucket,
+            "stats_include_ephemeral": include_ephemeral,
+            "metrics": [],
+        }
+
+    df = df.copy()
+    df["damage_taken"] = df["stats_json"].map(_parse_damage_taken_from_stats_json)
+    den = df["deaths"].astype(float).clip(lower=0.01)
+    df["kda_game"] = (df["kills"].astype(float) + df["assists"].astype(float)) / den
+
+    grp = df.groupby(["user_id", "display_name"])
+    eligible: list[tuple[int, str, pd.DataFrame]] = []
+    for (uid, name), g in grp:
+        if len(g) < min_games:
+            continue
+        eligible.append((int(uid), str(name), g))
+    eligible.sort(key=lambda x: (x[1].lower(), x[0]))
+
+    metrics_out: list[dict[str, Any]] = []
+    for col, label in _RANKING_BOXPLOT_METRICS:
+        players: list[dict[str, Any]] = []
+        for uid, name, g in eligible:
+            vals = pd.to_numeric(g[col], errors="coerce").dropna()
+            box = _five_number_summary(vals)
+            players.append(
+                {
+                    "user_id": uid,
+                    "display_name": name,
+                    "games": int(len(g)),
+                    "box": [round(x, 2) for x in box],
+                    "values": [round(float(v), 2) for v in vals.tolist()],
+                }
+            )
+        metrics_out.append({"key": col, "label": label, "players": players})
+
+    return {
+        "min_games": min_games,
+        "mode_bucket": mode_bucket,
+        "stats_include_ephemeral": include_ephemeral,
+        "metrics": metrics_out,
+    }
 
 
 # kind -> (列名, 是否高值靠前, 小数位)
@@ -1051,8 +1359,18 @@ def duo_same_team_stats(
     include_ephemeral: bool = False,
     game_creation_from: int | None = None,
     game_creation_to: int | None = None,
+    champion_id: int | None = None,
+    champion_id_a: int | None = None,
+    champion_id_b: int | None = None,
+    recent_limit: int = 15,
 ) -> dict[str, Any]:
-    """两名绑定玩家同队场次/胜率；默认仅峡谷（双排语义）。"""
+    """
+    两名绑定玩家同队场次/胜率。
+    champion_id：两人同队，且**其中至少一人**使用该英雄（如「一起排时有人玩男枪」）。
+    champion_id_a：两人同队且**仅统计 A 玩**该英雄的局。
+    champion_id_b：两人同队且**仅统计 B 玩**该英雄的局。
+    默认 mode 由调用方传入（大乱斗传 aram_like）。
+    """
     mode_bucket = normalize_mode_arg(mode_bucket)
 
     conn = _conn(db_path)
@@ -1066,47 +1384,123 @@ def duo_same_team_stats(
     if pa == pb:
         return {"ok": False, "error": "需要两名不同玩家"}
 
+    champ_sql = ""
+    champ_params: list[Any] = []
+    if champion_id is not None:
+        cid = int(champion_id)
+        champ_sql = " AND (d1.champion_id = ? OR d2.champion_id = ?)"
+        champ_params = [cid, cid]
+    else:
+        if champion_id_a is not None:
+            champ_sql += " AND d1.champion_id = ?"
+            champ_params.append(int(champion_id_a))
+        if champion_id_b is not None:
+            champ_sql += " AND d2.champion_id = ?"
+            champ_params.append(int(champion_id_b))
+
     eph = _battle_ephemeral_join(include_ephemeral)
     tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
     tp = _battle_time_params(game_creation_from, game_creation_to)
     sql = f"""
-    SELECT d1.win, b.map_id, b.queue_id, b.game_mode, b.game_creation
+    SELECT b.game_id, b.game_creation, b.map_id, b.queue_id, b.game_mode,
+           d1.win,
+           d1.champion_id AS champion_id_a, d1.champion_name AS champion_name_a,
+           d2.champion_id AS champion_id_b, d2.champion_name AS champion_name_b,
+           d1.kills AS kills_a, d1.deaths AS deaths_a, d1.assists AS assists_a,
+           d2.kills AS kills_b, d2.deaths AS deaths_b, d2.assists AS assists_b
     FROM battle_detail d1
     JOIN battle_detail d2 ON d1.battle_id = d2.battle_id AND d1.team_id = d2.team_id
     JOIN battle b ON b.id = d1.battle_id{eph}{tfrag}
-    WHERE d1.puuid = ? AND d2.puuid = ? AND d1.puuid != d2.puuid
+    WHERE d1.puuid = ? AND d2.puuid = ? AND d1.puuid != d2.puuid{champ_sql}
     """
-    qparams = tuple(tp) + (pa, pb) if tp else (pa, pb)
+    qparams: tuple[Any, ...] = tuple(tp) + (pa, pb) + tuple(champ_params) if tp else (pa, pb) + tuple(champ_params)
     df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
-    if df.empty:
-        return {
-            "ok": True,
-            "user_a": user_id_a,
-            "user_b": user_id_b,
-            "games": 0,
-            "wins": 0,
-            "win_rate": 0.0,
-            "mode_bucket": mode_bucket,
-            "stats_include_ephemeral": include_ephemeral,
+
+    filter_desc: dict[str, Any] = {}
+    if champion_id is not None:
+        filter_desc = {
+            "type": "either_player_champion",
+            "champion_id": int(champion_id),
         }
+    elif champion_id_a is not None or champion_id_b is not None:
+        filter_desc = {
+            "type": "player_a_champion" if champion_id_a is not None else "player_b_champion",
+            "champion_id_a": int(champion_id_a) if champion_id_a is not None else None,
+            "champion_id_b": int(champion_id_b) if champion_id_b is not None else None,
+        }
+
+    empty_base: dict[str, Any] = {
+        "ok": True,
+        "user_a": user_id_a,
+        "user_b": user_id_b,
+        "games": 0,
+        "wins": 0,
+        "losses": 0,
+        "win_rate": 0.0,
+        "mode_bucket": mode_bucket,
+        "stats_include_ephemeral": include_ephemeral,
+        "champion_filter": filter_desc or None,
+        "recent_games": [],
+    }
+
+    if df.empty:
+        empty_base["message"] = "无满足条件的同队对局"
+        return empty_base
 
     df = _attach_buckets(df)
     df = _scope_df(df, mode_bucket)
     if df.empty:
-        return {
-            "ok": True,
-            "user_a": user_id_a,
-            "user_b": user_id_b,
-            "games": 0,
-            "wins": 0,
-            "win_rate": 0.0,
-            "mode_bucket": mode_bucket,
-            "stats_include_ephemeral": include_ephemeral,
-            "message": "该玩法筛选下无共同场次",
-        }
+        empty_base["message"] = "该玩法筛选下无共同场次"
+        return empty_base
 
     g = len(df)
     w = int(df["win"].sum())
+    lim = max(0, min(int(recent_limit), 50))
+    recent: list[dict[str, Any]] = []
+    if lim > 0:
+        tail = df.sort_values("game_creation", ascending=False).head(lim)
+        cid_filter = int(champion_id) if champion_id is not None else None
+        for _, row in tail.iterrows():
+            who_played: list[str] = []
+            if cid_filter is not None:
+                if int(row["champion_id_a"]) == cid_filter:
+                    who_played.append("a")
+                if int(row["champion_id_b"]) == cid_filter:
+                    who_played.append("b")
+            recent.append(
+                {
+                    "game_id": int(row["game_id"]),
+                    "game_creation": int(row["game_creation"]),
+                    "win": bool(int(row["win"])),
+                    "who_played_filter_champion": who_played,
+                    "champion_a": {
+                        "id": int(row["champion_id_a"]),
+                        "name": row.get("champion_name_a"),
+                        "kda": f"{int(row['kills_a'])}/{int(row['deaths_a'])}/{int(row['assists_a'])}",
+                    },
+                    "champion_b": {
+                        "id": int(row["champion_id_b"]),
+                        "name": row.get("champion_name_b"),
+                        "kda": f"{int(row['kills_b'])}/{int(row['deaths_b'])}/{int(row['assists_b'])}",
+                    },
+                }
+            )
+
+    if g > 0 and filter_desc.get("type") == "either_player_champion":
+        cid = int(champion_id)
+        mask_a = df["champion_id_a"].astype(int) == cid
+        mask_b = df["champion_id_b"].astype(int) == cid
+        cname = str(df.loc[mask_a, "champion_name_a"].iloc[0]) if mask_a.any() else str(
+            df.loc[mask_b, "champion_name_b"].iloc[0]
+        )
+        filter_desc["champion_name"] = cname
+        filter_desc["games_user_a_played"] = int(mask_a.sum())
+        filter_desc["games_user_b_played"] = int(mask_b.sum())
+    elif g > 0 and filter_desc.get("type") == "player_a_champion":
+        filter_desc["champion_name"] = str(df.iloc[0].get("champion_name_a") or "")
+    elif g > 0 and filter_desc.get("type") == "player_b_champion":
+        filter_desc["champion_name"] = str(df.iloc[0].get("champion_name_b") or "")
+
     return {
         "ok": True,
         "user_a": user_id_a,
@@ -1116,6 +1510,9 @@ def duo_same_team_stats(
         "losses": g - w,
         "win_rate": round(w / g * 100, 2) if g else 0.0,
         "mode_bucket": mode_bucket,
+        "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
         "stats_include_ephemeral": include_ephemeral,
-        "note": "斗魂等模式下 team_id 语义可能与峡谷双排不同，结果仅供参考。",
+        "champion_filter": filter_desc or None,
+        "recent_games": recent,
+        "note": "按 battle 内同 team_id 判定同队；champion_id 表示两人同队且至少一人使用该英雄。",
     }

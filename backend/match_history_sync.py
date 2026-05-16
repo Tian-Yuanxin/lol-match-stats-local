@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from champions import champion_name, load_or_fetch_champion_map, load_or_fetch_icon_key_map
 from config import database_abs_path, load_settings
 from db import (
+    count_imported_matches_for_puuid,
     ensure_battle_ephemeral_schema,
     get_all_puuids,
     get_conn,
@@ -40,6 +44,95 @@ LANE_MAP = {
     "NONE": "灵活",
     "INVALID": "未知",
 }
+
+_SCORE_KEYS = (
+    "totalPlayerScore",
+    "totalScoreRank",
+    "playerScore0",
+    "playerScore1",
+    "playerScore2",
+    "playerScore3",
+    "playerScore4",
+    "playerScore5",
+    "playerScore6",
+    "playerScore7",
+    "playerScore8",
+    "playerScore9",
+)
+
+
+def _participant_win_from_stats(st: dict) -> int:
+    """LCU stats.win 可能是 bool 或 'Win'/'Fail' 字符串；统一为 0/1。"""
+    raw = st.get("win")
+    if raw is True or raw == 1:
+        return 1
+    if raw is False or raw == 0:
+        return 0
+    if isinstance(raw, str):
+        u = raw.strip().lower()
+        if u in ("win", "true", "1", "yes"):
+            return 1
+        if u in ("fail", "loss", "false", "0", "no"):
+            return 0
+    return 1 if bool(raw) else 0
+
+
+def _participant_rating_from_stats(st: dict) -> tuple[float, int | None]:
+    """客户端对局评分与队内排名（rank=1 为队内最高）。"""
+    score = float(st.get("totalPlayerScore") or 0)
+    rank_raw = st.get("totalScoreRank")
+    rank: int | None
+    try:
+        rank = int(rank_raw) if rank_raw not in (None, "", 0) else None
+    except (TypeError, ValueError):
+        rank = None
+    return score, rank
+
+
+def _game_missing_player_scores(game: dict) -> bool:
+    """SUMMARY 简表常缺评分，全部为 0 时需尝试 SGP DETAILS 或 LCU 全量局详情。"""
+    for p in game.get("participants") or []:
+        st = p.get("stats") if isinstance(p.get("stats"), dict) else {}
+        if float(st.get("totalPlayerScore") or 0) > 0:
+            return False
+    return True
+
+
+def _merge_sgp_details_scores_into_game(game: dict, details_payload: dict) -> dict:
+    """将 SGP DETAILS 中的评分字段合并进 LCU Game 结构的 participants.stats。"""
+    root = details_payload
+    if isinstance(details_payload.get("json"), dict):
+        root = details_payload["json"]
+    dparts = root.get("participants") or []
+    if not isinstance(dparts, list) or not dparts:
+        return game
+
+    by_pid: dict[int, dict] = {}
+    for dp in dparts:
+        if not isinstance(dp, dict):
+            continue
+        pid = dp.get("participantId")
+        if pid is None:
+            continue
+        by_pid[int(pid)] = dp
+
+    for p in game.get("participants") or []:
+        if not isinstance(p, dict):
+            continue
+        pid = p.get("participantId")
+        if pid is None:
+            continue
+        src = by_pid.get(int(pid))
+        if not src:
+            continue
+        st = p.setdefault("stats", {})
+        src_stats = src.get("stats") if isinstance(src.get("stats"), dict) else {}
+        for key in _SCORE_KEYS:
+            if key in src and src[key] not in (None, ""):
+                st[key] = src[key]
+            elif key in src_stats and src_stats[key] not in (None, ""):
+                st[key] = src_stats[key]
+    return game
 
 
 def _lane_cn(participant: dict) -> str:
@@ -81,22 +174,31 @@ def _party_team_max(bound: set[str], game: dict[str, Any]) -> int:
 
 
 def _compute_team_mvps(participants: list[dict]) -> set[int]:
-    """返回本方队内评分第一名的 participantId（按 total_player_score 降序）。"""
-    by_team: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    """
+    近似「队内最佳」：优先 totalScoreRank==1，否则取 totalPlayerScore 最高。
+    若全队评分为 0（常见于 SGP SUMMARY 简表），则不标记 MVP，避免随机指定。
+    """
+    by_team: dict[int, list[tuple[int, float, int | None]]] = defaultdict(list)
     for p in participants:
         pid = p.get("participantId")
         tid = p.get("teamId")
-        st = p.get("stats") or {}
-        score = float(st.get("totalPlayerScore") or 0)
+        st = p.get("stats") if isinstance(p.get("stats"), dict) else {}
         if pid is None or tid is None:
             continue
-        by_team[int(tid)].append((int(pid), score))
+        score, rank = _participant_rating_from_stats(st)
+        by_team[int(tid)].append((int(pid), score, rank))
 
     mvp_ids: set[int] = set()
-    for team_id, arr in by_team.items():
+    for _team_id, arr in by_team.items():
         if not arr:
             continue
-        best_pid = max(arr, key=lambda x: x[1])[0]
+        if not any(s > 0 for _, s, _ in arr):
+            continue
+        by_rank = [x for x in arr if x[2] == 1]
+        if len(by_rank) == 1:
+            mvp_ids.add(by_rank[0][0])
+            continue
+        best_pid = max(arr, key=lambda x: (x[1], -(x[2] or 99)))[0]
         mvp_ids.add(best_pid)
     return mvp_ids
 
@@ -146,7 +248,8 @@ def game_to_detail_rows(
         tk = max(team_kills.get(tid, 0), 1)
         kp = (kills + assists) / tk
         cid = int(p.get("championId") or 0)
-        win = 1 if bool(st.get("win")) else 0
+        win = _participant_win_from_stats(st)
+        pscore, prank = _participant_rating_from_stats(st)
 
         rows.append(
             {
@@ -166,8 +269,8 @@ def game_to_detail_rows(
                 "win": win,
                 "vision_score": int(st.get("visionScore") or 0),
                 "total_damage": int(st.get("totalDamageDealtToChampions") or 0),
-                "total_player_score": float(st.get("totalPlayerScore") or 0),
-                "total_score_rank": int(st.get("totalScoreRank") or 0) or None,
+                "total_player_score": pscore,
+                "total_score_rank": prank,
                 "team_kills": team_kills.get(tid, 0),
                 "kill_participation": round(kp, 4),
                 "is_mvp_approx": 1 if pid in mvp_ids else 0,
@@ -462,8 +565,27 @@ def _resolve_game_full_for_ingest(
         return None
 
 
+def _enrich_game_scores(
+    full: dict[str, Any],
+    gid: int,
+    errors: list[str],
+    sgp_score_enrich: tuple[SgpClient, str, str] | None,
+    *,
+    ctx: str = "",
+) -> dict[str, Any]:
+    if not _game_missing_player_scores(full) or not sgp_score_enrich:
+        return full
+    sgp_http, mh_base, sid = sgp_score_enrich
+    try:
+        details = sgp_http.get_game_details(mh_base, sid, gid)
+        return _merge_sgp_details_scores_into_game(full, details)
+    except Exception as e:
+        errors.append(f"game {gid} SGP DETAILS 补评分失败{ctx}: {e}")
+        return full
+
+
 def _ingest_one_game(
-    conn,
+    db_path: Path,
     client: LcuClient | None,
     target_puuid: str,
     gid: int,
@@ -476,36 +598,44 @@ def _ingest_one_game(
     *,
     prefetched_full: dict[str, Any] | None = None,
     cache_sync: bool = False,
+    sgp_score_enrich: tuple[SgpClient, str, str] | None = None,
 ) -> tuple[int, int, int, int]:
-    """处理单场入库。prefetched_full：SGP SUMMARY 单项转成的 LCU Game（跨区时避免 LCU 404）。"""
-    row_battle = conn.execute(
-        "SELECT id FROM battle WHERE game_id = ?", (gid,)
-    ).fetchone()
-
-    if row_battle:
-        bid = int(row_battle[0])
-        has_me = conn.execute(
-            "SELECT 1 FROM battle_detail WHERE battle_id = ? AND puuid = ?",
-            (bid, target_puuid),
+    """处理单场入库；网络请求在持锁外执行，避免 database is locked。"""
+    merge_bid: int | None = None
+    with get_conn(db_path) as conn:
+        row_battle = conn.execute(
+            "SELECT id FROM battle WHERE game_id = ?", (gid,)
         ).fetchone()
-        if has_me:
-            if not cache_sync:
-                promote_battle_persistent(conn, gid)
-            return (0, 0, 0, 1)
+        if row_battle:
+            bid = int(row_battle[0])
+            has_me = conn.execute(
+                "SELECT 1 FROM battle_detail WHERE battle_id = ? AND puuid = ?",
+                (bid, target_puuid),
+            ).fetchone()
+            if has_me:
+                if not cache_sync:
+                    promote_battle_persistent(conn, gid)
+                return (0, 0, 0, 1)
+            merge_bid = bid
+
+    if merge_bid is not None:
         full = _resolve_game_full_for_ingest(
             client, gid, errors, prefetched_full=prefetched_full, ctx="(补缺)"
         )
         if not full:
             return (0, 0, 0, 0)
-        rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
-        insert_battle_details_batch(conn, rows)
-        if not cache_sync:
-            promote_battle_persistent(conn, gid)
+        full = _enrich_game_scores(full, gid, errors, sgp_score_enrich, ctx="(补缺)")
+        with get_conn(db_path) as conn:
+            rows = game_to_detail_rows(full, merge_bid, puuid_to_uid, cmap)
+            insert_battle_details_batch(conn, rows)
+            if not cache_sync:
+                promote_battle_persistent(conn, gid)
         return (0, 1, 0, 0)
 
     full = _resolve_game_full_for_ingest(client, gid, errors, prefetched_full=prefetched_full)
     if not full:
         return (0, 0, 0, 0)
+    full = _enrich_game_scores(full, gid, errors, sgp_score_enrich)
 
     if party_only and _party_team_max(bound, full) < party_min:
         return (0, 0, 1, 0)
@@ -520,15 +650,150 @@ def _ingest_one_game(
         "platform_id": full.get("platformId"),
         "ephemeral": 1 if cache_sync else 0,
     }
-    bid = insert_battle_ignore(conn, battle_row)
-    if bid is None:
-        return (0, 0, 0, 0)
-
-    rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
-    insert_battle_details_batch(conn, rows)
-    if not cache_sync:
-        promote_battle_persistent(conn, gid)
+    with get_conn(db_path) as conn:
+        bid = insert_battle_ignore(conn, battle_row)
+        if bid is None:
+            return (0, 0, 0, 0)
+        rows = game_to_detail_rows(full, bid, puuid_to_uid, cmap)
+        insert_battle_details_batch(conn, rows)
+        if not cache_sync:
+            promote_battle_persistent(conn, gid)
     return (1, 0, 0, 0)
+
+
+def _game_has_player_detail(
+    conn,
+    game_id: int,
+    puuid: str,
+    *,
+    persistent_only: bool = False,
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT COALESCE(b.ephemeral, 0) AS ephemeral
+        FROM battle b
+        INNER JOIN battle_detail d ON d.battle_id = b.id
+        WHERE b.game_id = ? AND d.puuid = ?
+        LIMIT 1
+        """,
+        (int(game_id), puuid),
+    ).fetchone()
+    if not row:
+        return False
+    if persistent_only and int(row["ephemeral"] or 0) == 1:
+        return False
+    return True
+
+
+def _page_all_already_imported(
+    conn,
+    puuid: str,
+    game_ids: list[int],
+    *,
+    persistent_only: bool = False,
+) -> bool:
+    if not game_ids:
+        return False
+    for gid in game_ids:
+        if not _game_has_player_detail(conn, gid, puuid, persistent_only=persistent_only):
+            return False
+    return True
+
+
+def _resolve_sync_start_offset(
+    conn,
+    puuid: str,
+    *,
+    party_only: bool,
+    older_only: bool,
+    start_index_override: int | None,
+    cache_sync: bool,
+) -> tuple[int, str | None]:
+    if start_index_override is not None:
+        return max(0, int(start_index_override)), "manual_start_index"
+    if not older_only:
+        return 0, None
+    if party_only:
+        return 0, "party_only_page_skip"
+    persistent_only = not cache_sync
+    n = count_imported_matches_for_puuid(conn, puuid, persistent_only=persistent_only)
+    return n, "imported_match_count"
+
+
+def _sync_walk_limits(sync_cfg: dict[str, Any], cap: int) -> tuple[int, int]:
+    """返回 (max_games 额度, 列表最多走过的场次位置，防止全是已入库时死循环)。"""
+    cap_i = max(1, int(cap))
+    max_walk = int(sync_cfg.get("max_list_positions_per_sync") or 0)
+    if max_walk <= 0:
+        max_walk = max(cap_i * 5, 10000)
+    return cap_i, max_walk
+
+
+def _sgp_summary_retries(sgp_cfg: dict[str, Any], sync_cfg: dict[str, Any]) -> int:
+    raw = sgp_cfg.get("summary_retries") or sync_cfg.get("sgp_summary_retries") or 3
+    return max(1, int(raw))
+
+
+def _sgp_fetch_summary_page(
+    sgp_http: SgpClient,
+    mh_base: str,
+    sgp_server_id: str,
+    puuid: str,
+    start_index: int,
+    chunk: int,
+    errors: list[str],
+    *,
+    retries: int = 3,
+) -> dict[str, Any] | None:
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        try:
+            return sgp_http.get_match_history_summary(
+                mh_base, sgp_server_id, puuid, start_index, chunk
+            )
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            last_err = e
+            if attempt + 1 < retries:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+        except Exception as e:
+            last_err = e
+            break
+    errors.append(f"SGP SUMMARY startIndex={start_index} 失败: {last_err}")
+    return None
+
+
+def _sync_result_hints(
+    *,
+    older_only: bool,
+    imported: int,
+    merged: int,
+    skipped_already: int,
+    list_positions: int,
+    errors: list[str],
+    cap: int,
+    scanned_toward_cap: int,
+) -> list[str]:
+    hints: list[str] = []
+    if skipped_already > 0 and imported == 0 and merged == 0 and not older_only:
+        hints.append(
+            "近期对局已在库中且未勾选「只补更早对局」，会反复扫近期。"
+            "请勾选该选项，或填写 start_index 跳过已导入区间后再同步。"
+        )
+    if errors and scanned_toward_cap < cap:
+        if any("locked" in str(e).lower() for e in errors):
+            hints.append(
+                "数据库繁忙（database is locked）。请勿同时开多个同步/统计页；"
+                "重启后端后重试。全员同步建议分批或只填一名玩家的 Riot ID。"
+            )
+        else:
+            hints.append(
+                "同步因请求失败提前结束，未拉满 max_games。"
+                "可在 config/settings.json 的 sgp.timeout_seconds 调大（建议 30～60）后重试。"
+            )
+    if list_positions > 0 and imported == 0 and merged == 0 and not errors and older_only:
+        hints.append("已遍历到更早区间，但本批没有新对局可入库（可能已达历史尽头或均为开黑过滤跳过）。")
+    return hints
 
 
 def _sync_user_matches_sgp(
@@ -546,29 +811,52 @@ def _sync_user_matches_sgp(
     sgp_server_id: str,
     entitlement: str,
     cache_sync: bool = False,
+    start_offset: int = 0,
+    older_only: bool = False,
+    stop_on_known_page: bool = True,
+    start_offset_source: str | None = None,
 ) -> dict[str, Any]:
     """SGP SUMMARY 分页；详情优先用 SUMMARY 内嵌 json（LeagueAkari mapSgpGameSummaryToLcu0Format），缺省时 LCU get_game。"""
     chunk = min(max(int(sgp_cfg.get("page_count") or sync_cfg.get("page_size") or 100), 10), 200)
     verify = bool(sgp_cfg.get("verify_ssl", False))
-    sgp_http = SgpClient(entitlement, verify_ssl=verify)
+    sgp_timeout = float(
+        sgp_cfg.get("timeout_seconds") or sync_cfg.get("sgp_timeout_seconds") or 30
+    )
+    sgp_http = SgpClient(entitlement, timeout=sgp_timeout, verify_ssl=verify)
+    cap, max_list_walk = _sync_walk_limits(sync_cfg, cap)
+    summary_retries = _sgp_summary_retries(sgp_cfg, sync_cfg)
 
     imported = 0
     merged_detail_into_existing = 0
     scanned = 0
+    list_positions = 0
     skipped_party = 0
     skipped_already_have_detail = 0
     errors: list[str] = []
     seen_game_ids: set[int] = set()
     pagination_duplicate_stop = False
-    start_index = 0
+    skipped_full_pages = 0
+    stopped_early_reason: str | None = None
+    start_index = max(0, int(start_offset))
+    persistent_skip = not cache_sync
 
-    while scanned < cap:
-        try:
-            mh = sgp_http.get_match_history_summary(
-                mh_base, sgp_server_id, target_puuid, start_index, chunk
-            )
-        except Exception as e:
-            errors.append(f"SGP SUMMARY startIndex={start_index} 失败: {e}")
+    with get_conn(db_path) as conn:
+        bound = get_all_puuids(conn)
+        users = list_users(conn)
+        puuid_to_uid = {u["puuid"]: int(u["id"]) for u in users}
+
+    while scanned < cap and list_positions < max_list_walk:
+        mh = _sgp_fetch_summary_page(
+            sgp_http,
+            mh_base,
+            sgp_server_id,
+            target_puuid,
+            start_index,
+            chunk,
+            errors,
+            retries=summary_retries,
+        )
+        if mh is None:
             break
 
         games = (mh or {}).get("games") or []
@@ -581,48 +869,82 @@ def _sync_user_matches_sgp(
             if gid:
                 page_gids.append(gid)
 
-        if start_index > 0 and page_gids and all(gid in seen_game_ids for gid in page_gids):
+        if start_index > start_offset and page_gids and all(gid in seen_game_ids for gid in page_gids):
             pagination_duplicate_stop = True
             errors.append(
                 "SGP 分页疑似无效：startIndex 增大后仍只返回已出现的 gameId。"
             )
             break
 
+        stop_sync = False
+        page_skip = False
         with get_conn(db_path) as conn:
-            bound = get_all_puuids(conn)
-            users = list_users(conn)
-            puuid_to_uid = {u["puuid"]: int(u["id"]) for u in users}
+            if older_only and _page_all_already_imported(
+                conn, target_puuid, page_gids, persistent_only=persistent_skip
+            ):
+                skipped_full_pages += 1
+                page_skip = True
 
-            for entry in games:
-                if not isinstance(entry, dict):
-                    continue
-                gid = _sgp_summary_game_id(entry)
-                if not gid:
-                    continue
+        if page_skip:
+            seen_game_ids.update(page_gids)
+            if len(games) < chunk:
+                break
+            start_index += len(games)
+            continue
+
+        page_had_games = False
+        page_all_known_after = True
+        for entry in games:
+            if not isinstance(entry, dict):
+                continue
+            gid = _sgp_summary_game_id(entry)
+            if not gid:
+                continue
+            page_had_games = True
+            list_positions += 1
+            prefetched = _sgp_summary_entry_to_lcu_game(entry)
+            imp, mer, skp, skd = _ingest_one_game(
+                db_path,
+                lcu_client,
+                target_puuid,
+                gid,
+                bound,
+                puuid_to_uid,
+                cmap,
+                party_only,
+                party_min,
+                errors,
+                prefetched_full=prefetched,
+                cache_sync=cache_sync,
+                sgp_score_enrich=(sgp_http, mh_base, sgp_server_id),
+            )
+            imported += imp
+            merged_detail_into_existing += mer
+            skipped_party += skp
+            skipped_already_have_detail += skd
+            if skd:
+                pass
+            else:
                 scanned += 1
-                if scanned > cap:
-                    break
-                prefetched = _sgp_summary_entry_to_lcu_game(entry)
-                imp, mer, skp, skd = _ingest_one_game(
-                    conn,
-                    lcu_client,
-                    target_puuid,
-                    gid,
-                    bound,
-                    puuid_to_uid,
-                    cmap,
-                    party_only,
-                    party_min,
-                    errors,
-                    prefetched_full=prefetched,
-                    cache_sync=cache_sync,
-                )
-                imported += imp
-                merged_detail_into_existing += mer
-                skipped_party += skp
-                skipped_already_have_detail += skd
+            if imp or mer or skp or not skd:
+                page_all_known_after = False
+            if scanned >= cap:
+                break
+
+        if (
+            older_only
+            and stop_on_known_page
+            and page_had_games
+            and page_all_known_after
+        ):
+            stopped_early_reason = "all_games_in_page_already_imported"
+            stop_sync = True
 
         seen_game_ids.update(page_gids)
+        if stop_sync:
+            break
+        if scanned >= cap:
+            break
 
         if len(games) < chunk:
             break
@@ -630,27 +952,46 @@ def _sync_user_matches_sgp(
 
     explain = (
         "战绩列表来自 SGP GET .../player/{puuid}/SUMMARY（startIndex/count）。"
-        "每场详情优先使用 SUMMARY 条目内嵌的 json 转成与 LCU 一致的 Game 结构入库（跨区时避免本机 LCU GET /games/{id} 404）；"
-        "若条目缺少 json 则回退 LCU get_game。"
-        "请在 settings 中填写正确的 default_sgp_server_id 与 match_history_base；"
-        "entitlement 默认从 LCU GET /entitlements/v1/token 的 accessToken 读取。"
+        "max_games 仅统计「非已入库跳过」的场次；已入库的近期局不占额度。"
+        "list_positions_walked 为在列表中走过的总位置数。"
+        "每场详情优先使用 SUMMARY 条目内嵌 json；缺省回退 LCU get_game。"
+    )
+    hints = _sync_result_hints(
+        older_only=older_only,
+        imported=imported,
+        merged=merged_detail_into_existing,
+        skipped_already=skipped_already_have_detail,
+        list_positions=list_positions,
+        errors=errors,
+        cap=cap,
+        scanned_toward_cap=scanned,
     )
 
     return {
-        "ok": True,
+        "ok": len(errors) == 0,
+        "sync_incomplete": bool(errors),
         "match_history_source": "sgp",
         "resolved_sgp_server_id": sgp_server_id,
         "target_puuid": target_puuid,
         "party_only": party_only,
         "cache_sync": cache_sync,
+        "older_only": older_only,
+        "start_offset": start_offset,
+        "start_offset_source": start_offset_source,
+        "stop_on_known_page": stop_on_known_page,
+        "stopped_early_reason": stopped_early_reason,
+        "skipped_full_pages": skipped_full_pages,
+        "max_games_cap": cap,
         "imported_battles": imported,
         "merged_detail_into_existing_battle": merged_detail_into_existing,
         "scanned_games": scanned,
+        "list_positions_walked": list_positions,
         "skipped_not_party": skipped_party,
         "skipped_already_have_detail": skipped_already_have_detail,
         "skipped_or_duplicate": skipped_already_have_detail,
         "pagination_duplicate_stop": pagination_duplicate_stop,
         "unique_match_ids_seen": len(seen_game_ids),
+        "hints": hints,
         "explain": explain,
         "errors": errors,
     }
@@ -664,6 +1005,9 @@ def sync_user_matches(
     max_games: int | None = None,
     party_only: bool = True,
     cache_sync: bool = False,
+    older_only: bool = False,
+    start_index: int | None = None,
+    stop_on_known_page: bool | None = None,
 ) -> dict[str, Any]:
     """
     同步指定 puuid 的战绩。
@@ -672,8 +1016,23 @@ def sync_user_matches(
     party_only=True：仅入库「绑定好友同队人数 ≥ 阈值」的开黑局。
     party_only=False：入库该账号出现在战绩列表中的全部对局。
     cache_sync=True：本会话内新入库的对局均为 ephemeral（不参与统计，退出后端清理）。
+    older_only=True：跳过已入库的近期页（整页已有本人明细时不请求详情）；非开黑模式会用已入库局数作为 startIndex/begIndex 起点。
     """
     sync_cfg = settings.get("sync") or {}
+    if stop_on_known_page is None:
+        stop_on_known_page = bool(sync_cfg.get("stop_on_known_page", True))
+    else:
+        stop_on_known_page = bool(stop_on_known_page)
+
+    with get_conn(db_path) as conn:
+        start_offset, start_offset_source = _resolve_sync_start_offset(
+            conn,
+            target_puuid,
+            party_only=party_only,
+            older_only=older_only,
+            start_index_override=start_index,
+            cache_sync=cache_sync,
+        )
     page_size = int(sync_cfg.get("page_size") or 20)
     party_min = int(sync_cfg.get("party_min_bound_players") or 2)
     cap = max_games if max_games is not None else int(sync_cfg.get("max_games_per_sync") or 500)
@@ -806,19 +1165,33 @@ def sync_user_matches(
             sgp_server_id=sgp_sid,
             entitlement=token,
             cache_sync=cache_sync,
+            start_offset=start_offset,
+            older_only=older_only,
+            stop_on_known_page=stop_on_known_page,
+            start_offset_source=start_offset_source,
         )
 
     imported = 0
     merged_detail_into_existing = 0
     scanned = 0
+    list_positions = 0
     skipped_party = 0
     skipped_already_have_detail = 0
     errors: list[str] = []
     seen_game_ids: set[int] = set()
     pagination_duplicate_stop = False
+    skipped_full_pages = 0
+    stopped_early_reason: str | None = None
+    persistent_skip = not cache_sync
+    cap, max_list_walk = _sync_walk_limits(sync_cfg, cap)
 
-    beg = 0
-    while scanned < cap:
+    beg = max(0, int(start_offset))
+    with get_conn(db_path) as conn:
+        bound = get_all_puuids(conn)
+        users = list_users(conn)
+        puuid_to_uid = {u["puuid"]: int(u["id"]) for u in users}
+
+    while scanned < cap and list_positions < max_list_walk:
         end = beg + page_size - 1
         try:
             mh = client.get_match_history_page(target_puuid, beg, end)
@@ -835,7 +1208,7 @@ def sync_user_matches(
             int(g.get("gameId") or 0) for g in games if int(g.get("gameId") or 0)
         ]
         # 部分客户端/区服会忽略 begIndex，每页都返回最近一页 → scanned 暴涨但事实上重复
-        if beg > 0 and page_gids and all(gid in seen_game_ids for gid in page_gids):
+        if beg > start_offset and page_gids and all(gid in seen_game_ids for gid in page_gids):
             pagination_duplicate_stop = True
             errors.append(
                 "LCU 分页疑似无效：增大 begIndex 后返回的对局 gameId 仍全部落在已拉取过的范围内，"
@@ -844,67 +1217,117 @@ def sync_user_matches(
             )
             break
 
+        stop_sync = False
+        page_skip = False
         with get_conn(db_path) as conn:
-            bound = get_all_puuids(conn)
-            users = list_users(conn)
-            puuid_to_uid = {u["puuid"]: int(u["id"]) for u in users}
+            if older_only and _page_all_already_imported(
+                conn, target_puuid, page_gids, persistent_only=persistent_skip
+            ):
+                skipped_full_pages += 1
+                page_skip = True
 
-            for gwrap in games:
+        if page_skip:
+            seen_game_ids.update(page_gids)
+            if len(games) < page_size:
+                break
+            beg += page_size
+            continue
+
+        page_had_games = False
+        page_all_known_after = True
+        for gwrap in games:
+            gid = int(gwrap.get("gameId") or 0)
+            if not gid:
+                continue
+            page_had_games = True
+            list_positions += 1
+            imp, mer, skp, skd = _ingest_one_game(
+                db_path,
+                client,
+                target_puuid,
+                gid,
+                bound,
+                puuid_to_uid,
+                cmap,
+                party_only,
+                party_min,
+                errors,
+                prefetched_full=None,
+                cache_sync=cache_sync,
+            )
+            imported += imp
+            merged_detail_into_existing += mer
+            skipped_party += skp
+            skipped_already_have_detail += skd
+            if skd:
+                pass
+            else:
                 scanned += 1
-                if scanned > cap:
-                    break
-                gid = int(gwrap.get("gameId") or 0)
-                if not gid:
-                    continue
-                imp, mer, skp, skd = _ingest_one_game(
-                    conn,
-                    client,
-                    target_puuid,
-                    gid,
-                    bound,
-                    puuid_to_uid,
-                    cmap,
-                    party_only,
-                    party_min,
-                    errors,
-                    prefetched_full=None,
-                    cache_sync=cache_sync,
-                )
-                imported += imp
-                merged_detail_into_existing += mer
-                skipped_party += skp
-                skipped_already_have_detail += skd
+            if imp or mer or skp or not skd:
+                page_all_known_after = False
+            if scanned >= cap:
+                break
+
+        if (
+            older_only
+            and stop_on_known_page
+            and page_had_games
+            and page_all_known_after
+        ):
+            stopped_early_reason = "all_games_in_page_already_imported"
+            stop_sync = True
 
         seen_game_ids.update(page_gids)
+        if stop_sync:
+            break
+        if scanned >= cap:
+            break
 
         if len(games) < page_size:
             break
         beg += page_size
 
     explain = (
-        "流程与 LeagueAkari 一致：分页 GET /lol-match-history/v1/products/lol/{puuid}/matches "
-        "(begIndex/endIndex)，再用返回的 gameId 调用 GET .../games/{gameId}。"
-        "skipped_already_have_detail：battle 已在库且 battle_detail 已有当前召唤师（含其它账号先同步过的同一场对局）。"
-        "若多名绑定玩家经常组排，后同步的账号会遇到很高的跳过比例，这是预期行为。"
-        "merged_detail_into_existing_battle：库中已有该局但此前缺少你的明细行，本次已补齐。"
-        "若 pagination_duplicate_stop 为 true，说明 LCU 未按页返回不同对局，此时 scanned_games 会虚高。"
+        "流程与 LeagueAkari 一致：分页 GET matches (begIndex/endIndex)，再 GET games/{gameId}。"
+        "max_games 仅统计非「已入库跳过」场次；list_positions_walked 为列表走过位置数。"
+        "skipped_already_have_detail：库中已有该局且已有本人明细。"
+    )
+    hints = _sync_result_hints(
+        older_only=older_only,
+        imported=imported,
+        merged=merged_detail_into_existing,
+        skipped_already=skipped_already_have_detail,
+        list_positions=list_positions,
+        errors=errors,
+        cap=cap,
+        scanned_toward_cap=scanned,
     )
 
     return {
-        "ok": True,
+        "ok": len(errors) == 0,
+        "sync_incomplete": bool(errors),
         "match_history_source": "lcu",
         "target_puuid": target_puuid,
         "party_only": party_only,
         "cache_sync": cache_sync,
+        "older_only": older_only,
+        "start_offset": start_offset,
+        "start_offset_source": start_offset_source,
+        "stop_on_known_page": stop_on_known_page,
+        "stopped_early_reason": stopped_early_reason,
+        "skipped_full_pages": skipped_full_pages,
+        "max_games_cap": cap,
         "imported_battles": imported,
         "merged_detail_into_existing_battle": merged_detail_into_existing,
         "scanned_games": scanned,
+        "list_positions_walked": list_positions,
         "skipped_not_party": skipped_party,
         "skipped_already_have_detail": skipped_already_have_detail,
         # 兼容旧前端：数值等同于「已有该局且已有本人明细」
         "skipped_or_duplicate": skipped_already_have_detail,
         "pagination_duplicate_stop": pagination_duplicate_stop,
         "unique_match_ids_seen": len(seen_game_ids),
+        "hints": hints,
         "explain": explain,
         "errors": errors,
     }

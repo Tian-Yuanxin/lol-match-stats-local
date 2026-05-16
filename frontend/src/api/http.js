@@ -5,6 +5,9 @@ const http = axios.create({
   timeout: 120000
 })
 
+/** 大批量战绩同步可能持续数十分钟，需长于默认 120s */
+const SYNC_HTTP_TIMEOUT_MS = 30 * 60 * 1000
+
 const STATS_INCLUDE_EPHEMERAL_KEY = 'lol_stats_include_ephemeral'
 const STATS_TIME_FROM_KEY = 'lol_stats_game_creation_from'
 const STATS_TIME_TO_KEY = 'lol_stats_game_creation_to'
@@ -115,7 +118,7 @@ export async function createUser(body) {
 }
 
 export async function sync(body) {
-  const { data } = await http.post('/sync', body || {})
+  const { data } = await http.post('/sync', body || {}, { timeout: SYNC_HTTP_TIMEOUT_MS })
   return data
 }
 
@@ -132,7 +135,7 @@ export async function clearCacheBattles() {
 
 /** 与 sync 相同参数；拉取已绑定玩家战绩但全部写入会话缓存（不计统计，关后端清空） */
 export async function cacheSync(body) {
-  const { data } = await http.post('/cache/sync', body || {})
+  const { data } = await http.post('/cache/sync', body || {}, { timeout: SYNC_HTTP_TIMEOUT_MS })
   return data
 }
 
@@ -175,6 +178,18 @@ export async function rankings(kind, limit, extra = {}) {
   return data
 }
 
+/** 排行榜页箱线图：各玩家单场指标五数概括（与 rankings 同 mode / include_ephemeral） */
+export async function rankingsMetricBoxplots(extra = {}) {
+  const { data } = await http.get('/rankings/metric-boxplots', { params: extra })
+  return data
+}
+
+/** 召唤师峡谷分路表现（全队；仅 sr_like，不受 mode 参数影响） */
+export async function lanePerformance(extra = {}) {
+  const { data } = await http.get('/lane-performance', { params: extra })
+  return data
+}
+
 /** @param {number|{game_name?:string,tag_line?:string,riot_id?:string}} query */
 export async function userHeroes(query, minGames, extra = {}) {
   const params = { min_games: minGames, ...extra }
@@ -207,7 +222,10 @@ export async function partyStats(minGames, extra = {}) {
   return data
 }
 
-/** 双排同队：user_a user_b 为绑定用户的 id；默认 mode=sr_like */
+/**
+ * 双排同队：user_a user_b 为绑定用户的 id。
+ * extra 可含 champion_id（同队且至少一人玩该英雄）、champion_id_a/b、recent_limit、mode 等。
+ */
 export async function duoStats(userA, userB, extra = {}) {
   const { data } = await http.get('/stats/duo', {
     params: { user_a: userA, user_b: userB, ...extra }
@@ -221,8 +239,8 @@ export async function battles(page, limit) {
 }
 
 /** 卡片化战绩列表：每局含 battle + participants + focus_participant */
-export async function battlesRich(page, limit, focusUserId) {
-  const params = { page, limit }
+export async function battlesRich(page, limit, focusUserId, extra = {}) {
+  const params = { page, limit, ...extra }
   if (focusUserId != null && focusUserId !== '') params.focus_user_id = focusUserId
   const { data } = await http.get('/battles/rich', { params })
   return data
@@ -328,6 +346,12 @@ export async function funComebackStatus() {
   return data
 }
 
+/** LLM 配置状态（不含密钥） */
+export async function getLlmStatus() {
+  const { data } = await http.get('/llm/status')
+  return data
+}
+
 /** OpenAI 风格 tools 定义（与 Chat Completions 的 tools 字段结构一致） */
 export async function getLlmTools() {
   const { data } = await http.get('/llm/tools')
@@ -346,5 +370,17 @@ export async function getLlmChatSpec() {
  */
 export async function postLlmChat(body) {
   const { data } = await http.post('/llm/chat', body, { timeout: 300000 })
+  return data
+}
+
+/** 保存 AI 对话并生成分享链接 */
+export async function createLlmShare(body) {
+  const { data } = await http.post('/llm/shares', body)
+  return data
+}
+
+/** 读取分享的 AI 对话（只读） */
+export async function getLlmShare(token) {
+  const { data } = await http.get(`/llm/shares/${encodeURIComponent(token)}`)
   return data
 }

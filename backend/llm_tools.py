@@ -20,6 +20,22 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+# 与 app.py 统计接口通用 query 一致
+_SCOPE_QUERY = frozenset(
+    {"mode", "include_ephemeral", "game_creation_from", "game_creation_to"}
+)
+_PATH_PLACEHOLDERS = ("game_id", "user_id")
+
+_MODE_PROPERTY: dict[str, Any] = {
+    "type": "string",
+    "enum": ["all", "sr_like", "aram_like", "arena_like", "other"],
+    "description": (
+        "玩法分桶，按用户问题选择并在每次统计类工具调用中显式传入："
+        "sr_like=召唤师峡谷；aram_like=极地大乱斗/嚎哭深渊；"
+        "arena_like=斗魂竞技场；all=全部玩法；other=其它。"
+    ),
+}
+
 # --- OpenAI Chat Completions `tools` 列表 ---
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -62,11 +78,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "mode": {
-                        "type": "string",
-                        "enum": ["all", "sr_like", "aram_like", "arena_like", "other"],
-                        "description": "玩法分桶，默认 all",
-                    },
+                    "mode": {**_MODE_PROPERTY, "description": "玩法分桶，默认 all（总览无时间筛选）"},
                     "include_ephemeral": {"type": "boolean"},
                 },
                 "additionalProperties": False,
@@ -97,7 +109,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "default": "winrate",
                     },
                     "limit": {"type": "integer", "default": 20},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -115,7 +127,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "min_games": {"type": "integer", "default": 5},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -134,7 +146,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "properties": {
                     "min_games": {"type": "integer", "default": 8},
                     "limit": {"type": "integer", "default": 20},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -153,7 +165,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "properties": {
                     "min_wins": {"type": "integer", "default": 5},
                     "limit": {"type": "integer", "default": 20},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -173,7 +185,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "min_games": {"type": "integer", "default": 8},
                     "deaths_threshold": {"type": "integer", "default": 8},
                     "limit": {"type": "integer", "default": 20},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -190,7 +202,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -211,7 +223,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "逗号分隔数字，例如 \"1,2,3\"",
                     },
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -231,7 +243,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "properties": {
                     "user_a": {"type": "integer"},
                     "user_b": {"type": "integer"},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -251,7 +263,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "properties": {
                     "user_a": {"type": "integer"},
                     "user_b": {"type": "integer"},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -271,7 +283,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "properties": {
                     "user_ids": {"type": "string", "description": "逗号分隔 user id"},
                     "squad_id": {"type": "integer"},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -291,7 +303,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "riot_id": {"type": "string"},
                     "game_name": {"type": "string"},
                     "tag_line": {"type": "string"},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -312,7 +324,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "game_name": {"type": "string"},
                     "tag_line": {"type": "string"},
                     "min_games": {"type": "integer", "default": 3},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -333,7 +345,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "game_name": {"type": "string"},
                     "tag_line": {"type": "string"},
                     "window": {"type": "integer", "default": 20},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -352,7 +364,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "properties": {
                     "champion_id": {"type": "integer"},
                     "min_games": {"type": "integer", "default": 1},
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -370,7 +382,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "mode": {"type": "string"},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -383,13 +395,24 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "stats_duo_same_team",
-            "description": "两名绑定玩家 user_a/user_b（数字 id）同队双排战绩。",
+            "description": (
+                "两名绑定玩家同队战绩（可按玩法/时间筛选）。"
+                "champion_id：两人同队且其中至少一人玩该英雄（先 stats_champions_played 查 id）；"
+                "champion_id_a 仅 A 玩、champion_id_b 仅 B 玩；返回 recent_games 逐局明细。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "user_a": {"type": "integer"},
                     "user_b": {"type": "integer"},
-                    "mode": {"type": "string"},
+                    "champion_id": {
+                        "type": "integer",
+                        "description": "两人同队且至少一人使用该 champion_id",
+                    },
+                    "champion_id_a": {"type": "integer", "description": "两人同队且 user_a 使用该英雄"},
+                    "champion_id_b": {"type": "integer", "description": "两人同队且 user_b 使用该英雄"},
+                    "recent_limit": {"type": "integer", "default": 15},
+                    "mode": _MODE_PROPERTY,
                     "include_ephemeral": {"type": "boolean"},
                     "game_creation_from": {"type": "integer"},
                     "game_creation_to": {"type": "integer"},
@@ -410,9 +433,171 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "page": {"type": "integer", "default": 1},
                     "limit": {"type": "integer", "default": 10},
                     "focus_user_id": {"type": "integer"},
+                    "mode": _MODE_PROPERTY,
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
                 },
                 "additionalProperties": False,
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_battles",
+            "description": "分页对局列表（battle 摘要，无参与者明细）；比 rich 更轻量。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "page": {"type": "integer", "default": 1},
+                    "limit": {"type": "integer", "default": 30},
+                    "mode": _MODE_PROPERTY,
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_rankings_metric_boxplots",
+            "description": "队内各玩家单场指标箱线图（伤害/经济/KDA 等分布），与排行榜同口径。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "min_games": {"type": "integer", "default": 3},
+                    "mode": _MODE_PROPERTY,
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_lane_performance",
+            "description": "仅召唤师峡谷：各绑定玩家在哪条分路胜率更高。问大乱斗时不要调用本工具。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "min_games_per_lane": {"type": "integer", "default": 3},
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_user_stats_by_id",
+            "description": "按数字 user_id 查个人统计汇总（已知 id 时用，比 riot_id 路径更直接）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "mode": _MODE_PROPERTY,
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "required": ["user_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_user_trends_by_id",
+            "description": "按 user_id 查滑动窗口胜率与连胜连败趋势。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "window": {"type": "integer", "default": 20},
+                    "mode": _MODE_PROPERTY,
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "required": ["user_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_user_heroes_by_id",
+            "description": "按 user_id 查英雄池战绩。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "min_games": {"type": "integer", "default": 3},
+                    "mode": _MODE_PROPERTY,
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "required": ["user_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_fun_daily_omen",
+            "description": "趣味「今日玄学签」：基于该玩家近期战绩生成签文。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "integer"},
+                    "recent": {"type": "integer", "default": 24, "description": "参考最近 N 场"},
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "required": ["user_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_fun_highlights",
+            "description": "名场面：手动标记 + 自动多杀扫描（merge=1 时合并）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "merge": {"type": "boolean", "default": True},
+                    "limit": {"type": "integer", "default": 40},
+                    "include_ephemeral": {"type": "boolean"},
+                    "game_creation_from": {"type": "integer"},
+                    "game_creation_to": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stats_fun_comeback_status",
+            "description": "翻盘识别功能当前状态说明（占位/是否可用）。",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
     },
     {
@@ -592,9 +777,55 @@ _TOOL_ROUTES: dict[str, tuple[str, frozenset[str]]] = {
     ),
     "stats_duo_same_team": (
         "/api/stats/duo",
-        frozenset({"user_a", "user_b", "mode", "include_ephemeral", "game_creation_from", "game_creation_to"}),
+        frozenset(
+            {
+                "user_a",
+                "user_b",
+                "champion_id",
+                "champion_id_a",
+                "champion_id_b",
+                "recent_limit",
+                "mode",
+                "include_ephemeral",
+                "game_creation_from",
+                "game_creation_to",
+            }
+        ),
     ),
-    "stats_battles_rich": ("/api/battles/rich", frozenset({"page", "limit", "focus_user_id"})),
+    "stats_battles_rich": (
+        "/api/battles/rich",
+        frozenset({"page", "limit", "focus_user_id"} | _SCOPE_QUERY),
+    ),
+    "stats_battles": (
+        "/api/battles",
+        frozenset({"page", "limit"} | _SCOPE_QUERY),
+    ),
+    "stats_rankings_metric_boxplots": (
+        "/api/rankings/metric-boxplots",
+        frozenset({"min_games"} | _SCOPE_QUERY),
+    ),
+    "stats_lane_performance": (
+        "/api/lane-performance",
+        frozenset({"min_games_per_lane", "min_games", "include_ephemeral", "game_creation_from", "game_creation_to"}),
+    ),
+    "stats_user_stats_by_id": ("/api/users/{user_id}/stats", _SCOPE_QUERY),
+    "stats_user_trends_by_id": (
+        "/api/users/{user_id}/trends",
+        frozenset({"window"} | _SCOPE_QUERY),
+    ),
+    "stats_user_heroes_by_id": (
+        "/api/users/{user_id}/heroes",
+        frozenset({"min_games"} | _SCOPE_QUERY),
+    ),
+    "stats_fun_daily_omen": (
+        "/api/fun/daily-omen",
+        frozenset({"user_id", "recent", "include_ephemeral", "game_creation_from", "game_creation_to"}),
+    ),
+    "stats_fun_highlights": (
+        "/api/fun/highlights",
+        frozenset({"merge", "limit", "include_ephemeral", "game_creation_from", "game_creation_to"}),
+    ),
+    "stats_fun_comeback_status": ("/api/fun/comeback-status", frozenset()),
     "stats_game_details": ("/api/games/{game_id}/details", frozenset()),
 }
 
@@ -609,14 +840,21 @@ def _normalize_time_keys(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def merge_scope(arguments: dict[str, Any], scope: dict[str, Any] | None) -> dict[str, Any]:
-    """后者覆盖前者：用于会话级 time_range_override / mode 等。"""
+    """
+    合并会话级 scope（时间、是否含缓存局等）与工具参数。
+    mode：工具调用里显式传入的优先，便于模型按问题自选峡谷/大乱斗等；scope 不强制覆盖 mode。
+    其它键：scope 覆盖 arguments（与会话时间筛选一致）。
+    """
     base = _normalize_time_keys(dict(arguments))
     if not scope:
         return base
     merged = {**base}
     for k, v in _normalize_time_keys(dict(scope)).items():
-        if v is not None:
-            merged[k] = v
+        if v is None:
+            continue
+        if k == "mode" and str(base.get("mode") or "").strip():
+            continue
+        merged[k] = v
     return merged
 
 
@@ -657,11 +895,14 @@ def execute_tool_http(
     merged = merge_scope(arguments, scope)
 
     path = path_tpl
-    if "{game_id}" in path_tpl:
-        gid = merged.get("game_id")
-        if gid is None:
-            return json.dumps({"ok": False, "error": "缺少 game_id"}, ensure_ascii=False)
-        path = path_tpl.replace("{game_id}", str(int(gid)))
+    for ph_key in _PATH_PLACEHOLDERS:
+        token = f"{{{ph_key}}}"
+        if token not in path:
+            continue
+        val = merged.get(ph_key)
+        if val is None:
+            return json.dumps({"ok": False, "error": f"缺少 {ph_key}"}, ensure_ascii=False)
+        path = path.replace(token, str(int(val)))
 
     base = internal_base.rstrip("/")
     qdict = _build_query(merged, allowed)

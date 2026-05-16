@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+
+from game_modes import normalize_mode_arg, sql_mode_bucket_predicate
 
 
 SCHEMA = """
@@ -124,24 +127,34 @@ def ensure_battle_ephemeral_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE battle ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0")
 
 
+def apply_sqlite_pragmas(conn: sqlite3.Connection) -> None:
+    """WAL + 忙等：同步写库时允许统计页等只读查询并发。"""
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 60000")
+
+
 def init_db(db_path: Path) -> None:
     """创建数据文件与表结构。"""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with sqlite3.connect(db_path, timeout=60.0) as conn:
+        apply_sqlite_pragmas(conn)
         conn.executescript(SCHEMA)
         ensure_battle_detail_schema(conn)
         ensure_user_schema(conn)
         ensure_battle_ephemeral_schema(conn)
         ensure_fun_tables(conn)
+        ensure_llm_share_table(conn)
         conn.commit()
 
 
 @contextmanager
 def get_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=60.0)
     conn.row_factory = sqlite3.Row
+    apply_sqlite_pragmas(conn)
     try:
-        conn.execute("PRAGMA foreign_keys = ON")
         yield conn
         conn.commit()
     except Exception:
@@ -363,22 +376,81 @@ def list_battle_details(conn: sqlite3.Connection, battle_internal_id: int) -> li
     return [dict(r) for r in cur.fetchall()]
 
 
-def query_battles_page(conn: sqlite3.Connection, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+def _battle_list_where_sql(
+    *,
+    mode_bucket: str = "all",
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> tuple[str, list[Any]]:
+    """生成 `` WHERE ...`` 片段（无匹配条件时返回空串）及绑定参数。"""
+    mode_bucket = normalize_mode_arg(mode_bucket)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if not include_ephemeral:
+        clauses.append("COALESCE(ephemeral, 0) = 0")
+    mode_pred = sql_mode_bucket_predicate(mode_bucket)
+    if mode_pred:
+        clauses.append(mode_pred)
+    if game_creation_from is not None:
+        clauses.append("game_creation >= ?")
+        params.append(int(game_creation_from))
+    if game_creation_to is not None:
+        clauses.append("game_creation <= ?")
+        params.append(int(game_creation_to))
+    if not clauses:
+        return "", []
+    return " WHERE " + " AND ".join(clauses), params
+
+
+def query_battles_page(
+    conn: sqlite3.Connection,
+    limit: int = 50,
+    offset: int = 0,
+    *,
+    mode_bucket: str = "all",
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> list[dict[str, Any]]:
+    where_sql, params = _battle_list_where_sql(
+        mode_bucket=mode_bucket,
+        include_ephemeral=include_ephemeral,
+        game_creation_from=game_creation_from,
+        game_creation_to=game_creation_to,
+    )
     cur = conn.execute(
-        """
-        SELECT * FROM battle ORDER BY game_creation DESC LIMIT ? OFFSET ?
+        f"""
+        SELECT * FROM battle{where_sql} ORDER BY game_creation DESC LIMIT ? OFFSET ?
         """,
-        (limit, offset),
+        (*params, limit, offset),
     )
     return [dict(r) for r in cur.fetchall()]
 
 
-def query_battles_rich_page(conn: sqlite3.Connection, limit: int = 25, offset: int = 0) -> list[dict[str, Any]]:
+def query_battles_rich_page(
+    conn: sqlite3.Connection,
+    limit: int = 25,
+    offset: int = 0,
+    *,
+    mode_bucket: str = "all",
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> list[dict[str, Any]]:
     """
     分页 battle + 本页全部 battle_detail（按 battle_id 分组）。
     每项: {"battle": row, "participants": [detail, ...]}，顺序与游戏时间倒序一致。
     """
-    battles_list = query_battles_page(conn, limit=limit, offset=offset)
+    battles_list = query_battles_page(
+        conn,
+        limit=limit,
+        offset=offset,
+        mode_bucket=mode_bucket,
+        include_ephemeral=include_ephemeral,
+        game_creation_from=game_creation_from,
+        game_creation_to=game_creation_to,
+    )
     if not battles_list:
         return []
     ids = [int(b["id"]) for b in battles_list]
@@ -402,8 +474,22 @@ def query_battles_rich_page(conn: sqlite3.Connection, limit: int = 25, offset: i
     return out
 
 
-def count_battles(conn: sqlite3.Connection) -> int:
-    return int(conn.execute("SELECT COUNT(*) FROM battle").fetchone()[0])
+def count_battles(
+    conn: sqlite3.Connection,
+    *,
+    mode_bucket: str = "all",
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> int:
+    where_sql, params = _battle_list_where_sql(
+        mode_bucket=mode_bucket,
+        include_ephemeral=include_ephemeral,
+        game_creation_from=game_creation_from,
+        game_creation_to=game_creation_to,
+    )
+    row = conn.execute(f"SELECT COUNT(*) FROM battle{where_sql}", params).fetchone()
+    return int(row[0])
 
 
 def load_champions_zh_cn_from_disk(db_path: Path) -> dict[int, str]:
@@ -556,3 +642,82 @@ def list_highlights(
         (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def ensure_llm_share_table(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS llm_share (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            share_token TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_llm_share_token ON llm_share(share_token);
+        """
+    )
+
+
+def create_llm_share(
+    conn: sqlite3.Connection,
+    *,
+    title: str,
+    messages: list[dict[str, str]],
+    meta: dict[str, Any] | None = None,
+) -> str:
+    ensure_llm_share_table(conn)
+    token = secrets.token_urlsafe(12)
+    payload = json.dumps(
+        {"messages": messages, "meta": meta or {}},
+        ensure_ascii=False,
+    )
+    conn.execute(
+        "INSERT INTO llm_share (share_token, title, payload_json) VALUES (?, ?, ?)",
+        (token, title.strip() or "AI 分析", payload),
+    )
+    return token
+
+
+def get_llm_share(conn: sqlite3.Connection, share_token: str) -> dict[str, Any] | None:
+    ensure_llm_share_table(conn)
+    row = conn.execute(
+        "SELECT share_token, title, payload_json, created_at FROM llm_share WHERE share_token = ?",
+        (share_token.strip(),),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    return {
+        "share_token": row["share_token"],
+        "title": row["title"],
+        "created_at": row["created_at"],
+        "messages": payload.get("messages") or [],
+        "meta": payload.get("meta") or {},
+    }
+
+
+def count_imported_matches_for_puuid(
+    conn: sqlite3.Connection,
+    puuid: str,
+    *,
+    persistent_only: bool = True,
+) -> int:
+    """
+    该召唤师在库中已有明细的对局数（按 game_id 去重）。
+    与战绩列表 startIndex / begIndex 偏移对齐；仅统计永久入库时排除 ephemeral。
+    """
+    eph = " AND COALESCE(b.ephemeral, 0) = 0" if persistent_only else ""
+    row = conn.execute(
+        f"""
+        SELECT COUNT(DISTINCT b.game_id)
+        FROM battle_detail d
+        INNER JOIN battle b ON b.id = d.battle_id
+        WHERE d.puuid = ?{eph}
+        """,
+        (puuid,),
+    ).fetchone()
+    return int(row[0] if row else 0)

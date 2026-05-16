@@ -105,6 +105,57 @@ def queue_display_name(queue_id: Any) -> str:
     return str(names.get(key) or (f"队列 {key}" if key else "未知队列"))
 
 
+def _sql_col(alias: str, col: str) -> str:
+    return f"{alias}.{col}" if alias else col
+
+
+def mode_bucket_sql_expr(alias: str = "") -> str:
+    """
+    与 resolve_mode_bucket 一致：map_id → queue_id → game_mode → default_bucket。
+    用于 battle 表 WHERE 子句。
+    """
+    cfg = load_game_mode_config()
+    a = alias
+    whens: list[str] = []
+    for k, v in (cfg.get("map_id_to_bucket") or {}).items():
+        try:
+            mid = int(k)
+        except (TypeError, ValueError):
+            continue
+        if v not in MODE_BUCKETS:
+            continue
+        whens.append(f"WHEN {_sql_col(a, 'map_id')} = {mid} THEN '{v}'")
+    for k, v in (cfg.get("queue_id_to_bucket") or {}).items():
+        try:
+            qid = int(k)
+        except (TypeError, ValueError):
+            continue
+        if v not in MODE_BUCKETS:
+            continue
+        whens.append(f"WHEN {_sql_col(a, 'queue_id')} = {qid} THEN '{v}'")
+    for k, v in (cfg.get("game_mode_to_bucket") or {}).items():
+        if v not in MODE_BUCKETS:
+            continue
+        gm = str(k).replace("'", "''").upper()
+        whens.append(
+            f"WHEN UPPER(COALESCE({_sql_col(a, 'game_mode')},'')) = '{gm}' THEN '{v}'"
+        )
+    default_b = str(cfg.get("default_bucket") or "other")
+    if default_b not in MODE_BUCKETS:
+        default_b = "other"
+    if not whens:
+        return f"'{default_b}'"
+    return f"CASE {' '.join(whens)} ELSE '{default_b}' END"
+
+
+def sql_mode_bucket_predicate(mode_bucket: str | None, alias: str = "") -> str:
+    """返回形如 ``(CASE ...) = 'sr_like'`` 的谓词；mode=all 时返回空串。"""
+    mb = normalize_mode_arg(mode_bucket)
+    if mb == "all":
+        return ""
+    return f"({mode_bucket_sql_expr(alias)}) = '{mb}'"
+
+
 def meta_response() -> dict[str, Any]:
     cfg = load_game_mode_config()
     return {

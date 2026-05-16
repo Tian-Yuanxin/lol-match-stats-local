@@ -20,14 +20,30 @@
       <p v-else class="muted hint">当前：<strong>永久入库</strong></p>
 
       <label><input v-model="partyOnly" type="checkbox" /> 仅导入开黑局（同队绑定好友 ≥2）</label>
-      <label>Riot ID（游戏名#标签），留空则对<strong>全部已绑定玩家</strong>依次处理</label>
+      <label class="mode-toggle">
+        <input v-model="olderOnly" type="checkbox" />
+        <span>只补更早对局（跳过已入库的近期，减少重复扫描与超时）</span>
+      </label>
+      <p v-if="olderOnly" class="muted hint">
+        整页均已入库时直接翻页且不计入「最大扫描局数」。非开黑模式会按库中已有局数设置列表起始偏移；开黑模式靠整页跳过。
+        可选填起始偏移（手动跳过列表前 N 场，与 Riot 战绩顺序一致）。
+      </p>
+      <label v-if="olderOnly">起始偏移 start_index（可选，留空自动）</label>
+      <input
+        v-if="olderOnly"
+        v-model.number="startIndex"
+        type="number"
+        min="0"
+        placeholder="例如 500"
+      />
+      <label>Riot ID（游戏名#标签），留空则对<strong>全部已绑定玩家</strong>依次处理（人数多易锁库/超时，建议分批填 ID）</label>
       <input v-model="riotId" type="text" placeholder="例如 peacebishop#75152" />
-      <label>最大扫描局数（每人，防止一次过久）</label>
-      <input v-model.number="maxGames" type="number" placeholder="默认读配置" />
+      <label>最大处理局数 max_games（每人；已入库的近期局<strong>不占</strong>此额度）</label>
+      <input v-model.number="maxGames" type="number" placeholder="默认读配置，如 800" />
 
       <div class="row-actions">
         <button type="button" :disabled="loading" @click="runImport">
-          {{ importAsCache ? '开始缓存同步' : '开始同步（永久入库）' }}
+          {{ loading ? '同步进行中（大批量可能需数分钟，请勿关闭页面）…' : (importAsCache ? '开始缓存同步' : '开始同步（永久入库）') }}
         </button>
         <button
           v-if="importAsCache"
@@ -65,6 +81,8 @@ const importAsCache = ref(false)
 const riotId = ref('')
 const maxGames = ref(null)
 const partyOnly = ref(true)
+const olderOnly = ref(false)
+const startIndex = ref(null)
 const loading = ref(false)
 const clearLoading = ref(false)
 const singleGameLoading = ref(false)
@@ -90,10 +108,13 @@ async function runImport() {
   loading.value = true
   result.value = null
   try {
-    const body = { party_only: partyOnly.value }
+    const body = { party_only: partyOnly.value, older_only: olderOnly.value }
     const rid = riotId.value.trim()
     if (rid) body.riot_id = rid
     if (maxGames.value) body.max_games = maxGames.value
+    if (olderOnly.value && startIndex.value != null && startIndex.value !== '') {
+      body.start_index = Number(startIndex.value)
+    }
     const res = importAsCache.value ? await cacheSync(body) : await sync(body)
     result.value = res
   } catch (e) {

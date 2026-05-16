@@ -18,6 +18,7 @@ from analysis import (
     _battle_join_time_sql,
     _battle_time_params,
     _conn,
+    _filter_summoner_rift_df,
     _scope_df,
 )
 from game_modes import MODE_BUCKET_LABELS, normalize_mode_arg
@@ -311,12 +312,28 @@ def feed_index_ranking(
 def lane_conflict_stats(
     db_path: Path,
     *,
-    mode_bucket: str = "all",
+    mode_bucket: str = "sr_like",
     include_ephemeral: bool = False,
     game_creation_from: int | None = None,
     game_creation_to: int | None = None,
 ) -> dict[str, Any]:
-    """同队绑定玩家 lane_cn 重复视为抢位置冲突。"""
+    """同队绑定玩家 lane_cn 重复视为抢位置冲突（仅召唤师峡谷）。"""
+    mode_bucket = normalize_mode_arg(mode_bucket)
+    legend = (
+        "仅召唤师峡谷：同一对局同队两名以上绑定玩家 lane_cn 相同（含未知位）记冲突；"
+        "大乱斗/斗魂等不参与。"
+    )
+    if mode_bucket not in ("all", "sr_like"):
+        return {
+            "conflict_games": 0,
+            "pair_counts": [],
+            "legend": legend,
+            "filter_note": "抢位置冲突仅统计召唤师峡谷",
+            "mode_bucket": mode_bucket,
+            "stats_include_ephemeral": include_ephemeral,
+            "message": "请将玩法筛选设为「召唤师峡谷」或「全部」（本项只取峡谷局）",
+        }
+
     df, fn = load_party_bound_detail_df(
         db_path,
         mode_bucket,
@@ -324,7 +341,8 @@ def lane_conflict_stats(
         game_creation_from=game_creation_from,
         game_creation_to=game_creation_to,
     )
-    legend = "同一对局同队两名以上绑定玩家 lane_cn 相同（含未知位）则记一次冲突局；重复 lane_cn 计多次配对。"
+    df = _filter_summoner_rift_df(df)
+    fn = (fn + "；抢位置仅峡谷") if fn else "抢位置仅峡谷"
     if df.empty:
         return {
             "conflict_games": 0,
@@ -606,10 +624,15 @@ def duo_synergy_extended(
     shrink = gcnt / (gcnt + 20)
     synergy_score = round((wr - 50) * shrink + 50, 2)
 
-    la = df["lane_a"].fillna("未知").astype(str).str.strip().replace("", "未知")
-    lb = df["lane_b"].fillna("未知").astype(str).str.strip().replace("", "未知")
-    same_lane = int((la == lb).sum())
-    same_lane_ratio = round(same_lane / gcnt * 100, 2) if gcnt else 0.0
+    sr = _filter_summoner_rift_df(df)
+    if sr.empty:
+        same_lane = 0
+        same_lane_ratio = None
+    else:
+        la = sr["lane_a"].fillna("未知").astype(str).str.strip().replace("", "未知")
+        lb = sr["lane_b"].fillna("未知").astype(str).str.strip().replace("", "未知")
+        same_lane = int((la == lb).sum())
+        same_lane_ratio = round(same_lane / len(sr) * 100, 2) if len(sr) else 0.0
 
     losses = df[df["win"] == 0]
     loss_proxy: dict[str, Any] = {"fast_loss": 0, "slow_loss": 0, "note": "fast=<25min slow=>35min"}
@@ -629,7 +652,7 @@ def duo_synergy_extended(
         "same_lane_count": same_lane,
         "same_lane_ratio_pct": same_lane_ratio,
         "loss_proxy": loss_proxy,
-        "legend": "默契分 = (胜率−50)×场次置信度+50，仅供娱乐；同 lane_cn 算抢位重合。",
+        "legend": "默契分 = (胜率−50)×场次置信度+50，仅供娱乐；同 lane 重合仅统计峡谷局。",
         "mode_bucket": mode_bucket,
         "stats_include_ephemeral": include_ephemeral,
     }
@@ -848,7 +871,8 @@ def daily_omen(
         }
 
     df = _attach_buckets(df)
-    tail = df.head(recent_n)
+    sr = _filter_summoner_rift_df(df)
+    tail = sr.head(recent_n)
     lane_wr: list[dict[str, Any]] = []
     for lane, g in tail.groupby(tail["lane_cn"].fillna("未知")):
         nn = len(g)

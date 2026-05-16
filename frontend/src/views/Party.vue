@@ -40,18 +40,67 @@
           <option v-for="u in filteredUsers" :key="'b-' + u.id" :value="u.id">{{ duoOptionLabel(u) }}</option>
         </select>
         <label>玩法</label>
-        <select v-model="duoMode">
+        <select v-model="duoMode" @change="onDuoModeChange">
           <option value="sr_like">召唤师峡谷</option>
           <option value="all">全部</option>
-          <option value="aram_like">大乱斗</option>
+          <option value="aram_like">极地大乱斗</option>
           <option value="arena_like">斗魂</option>
         </select>
-        <button type="button" class="full-row" @click="loadDuo">查询双排胜率</button>
+        <label>英雄筛选</label>
+        <select v-model="duoChampFilter" @change="onDuoChampFilterChange">
+          <option value="none">不限英雄</option>
+          <option value="either">同队且其中一人玩</option>
+          <option value="a">同队且仅玩家 A 玩</option>
+          <option value="b">同队且仅玩家 B 玩</option>
+        </select>
+        <label v-if="duoChampFilter !== 'none'">英雄</label>
+        <select v-if="duoChampFilter !== 'none'" v-model.number="duoChampionId">
+          <option :value="0" disabled>请选择英雄</option>
+          <option v-for="c in duoChampions" :key="c.champion_id" :value="c.champion_id">
+            {{ c.champion_name || 'id ' + c.champion_id }}（{{ c.games }} 场）
+          </option>
+        </select>
+        <button type="button" class="full-row" @click="loadDuo">查询同队战绩</button>
       </div>
       <p v-if="duoMsg" class="muted">{{ duoMsg }}</p>
-      <p v-if="duo.games != null && duo.games >= 0">
-        共同场次 <strong>{{ duo.games }}</strong>，胜 {{ duo.wins }}，胜率 <strong>{{ duo.win_rate }}%</strong>
-      </p>
+      <template v-if="duo.games != null && duo.games >= 0">
+        <p v-if="duoChampFilter !== 'none' && duo.champion_filter">
+          筛选：<strong>{{ duo.champion_filter.champion_name || '英雄 ' + duo.champion_filter.champion_id }}</strong>
+          <span v-if="duoChampFilter === 'either'">（同队且其中一人使用）</span>
+          <span v-else-if="duoChampFilter === 'a'">（同队且仅玩家 A 使用）</span>
+          <span v-else-if="duoChampFilter === 'b'">（同队且仅玩家 B 使用）</span>
+          <span
+            v-if="duo.champion_filter.games_user_a_played != null"
+            class="muted"
+          >
+            · A 玩 {{ duo.champion_filter.games_user_a_played }} 局，B 玩
+            {{ duo.champion_filter.games_user_b_played }} 局
+          </span>
+        </p>
+        <p>
+          共同场次 <strong>{{ duo.games }}</strong>，胜 {{ duo.wins }}，负 {{ duo.losses ?? duo.games - duo.wins }}，胜率
+          <strong>{{ duo.win_rate }}%</strong>
+          <span v-if="duo.mode_label" class="muted"> · {{ duo.mode_label }}</span>
+        </p>
+        <table v-if="duo.recent_games && duo.recent_games.length" class="duo-recent">
+          <thead>
+            <tr>
+              <th>对局</th>
+              <th>结果</th>
+              <th>A 英雄 / KDA</th>
+              <th>B 英雄 / KDA</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="g in duo.recent_games" :key="g.game_id">
+              <td>{{ fmtGameTime(g.game_creation) }}</td>
+              <td>{{ g.win ? '胜' : '负' }}</td>
+              <td>{{ g.champion_a?.name || ('#' + g.champion_a?.id) }} {{ g.champion_a?.kda }}</td>
+              <td>{{ g.champion_b?.name || ('#' + g.champion_b?.id) }} {{ g.champion_b?.kda }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
     </div>
     <div v-if="best" class="card muted">
       最优：{{ fmt(best) }}（{{ best.win_rate }}% / {{ best.games }} 场） — 最差：{{ worst && fmt(worst) }}（{{
@@ -86,6 +135,7 @@ import { ref, computed, onMounted } from 'vue'
 import {
   partyStats,
   duoStats,
+  championsPlayed,
   listUsers,
   MODE_OPTIONS,
   statsIncludeEphemeralFromStorage,
@@ -106,6 +156,9 @@ const duoSearch = ref('')
 const duoSelA = ref(0)
 const duoSelB = ref(0)
 const duoMode = ref('sr_like')
+const duoChampFilter = ref('none')
+const duoChampionId = ref(0)
+const duoChampions = ref([])
 const duo = ref({})
 const duoMsg = ref('')
 
@@ -137,6 +190,28 @@ const filteredUsers = computed(() => {
 function fmt(c) {
   if (!c) return ''
   return c.members.map((m) => m.display_name).join(' + ')
+}
+
+function fmtGameTime(ms) {
+  if (ms == null) return '—'
+  const d = new Date(Number(ms))
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+async function loadDuoChampions() {
+  duoChampionId.value = 0
+  const res = await championsPlayed(statsQuery({ mode: duoMode.value }))
+  if (res.ok) duoChampions.value = res.data?.champions || res.data || []
+  else duoChampions.value = []
+}
+
+function onDuoModeChange() {
+  if (duoChampFilter.value !== 'none') loadDuoChampions()
+}
+
+function onDuoChampFilterChange() {
+  if (duoChampFilter.value !== 'none') loadDuoChampions()
 }
 
 async function refreshUsers() {
@@ -172,7 +247,17 @@ async function loadDuo() {
     duoMsg.value = '请选择两名不同的玩家'
     return
   }
-  const res = await duoStats(a, b, statsQuery({ mode: duoMode.value }))
+  const extra = statsQuery({ mode: duoMode.value, recent_limit: 20 })
+  if (duoChampFilter.value !== 'none') {
+    if (!duoChampionId.value) {
+      duoMsg.value = '请选择要筛选的英雄'
+      return
+    }
+    if (duoChampFilter.value === 'either') extra.champion_id = duoChampionId.value
+    else if (duoChampFilter.value === 'a') extra.champion_id_a = duoChampionId.value
+    else if (duoChampFilter.value === 'b') extra.champion_id_b = duoChampionId.value
+  }
+  const res = await duoStats(a, b, extra)
   if (!res.ok) {
     duoMsg.value = res.error || '请求失败'
     return
@@ -204,5 +289,9 @@ onMounted(async () => {
 }
 .duo-grid .full-row {
   grid-column: 1 / -1;
+}
+.duo-recent {
+  margin-top: 12px;
+  font-size: 13px;
 }
 </style>

@@ -8,6 +8,9 @@ import Heroes from '../views/Heroes.vue'
 import Party from '../views/Party.vue'
 import Battles from '../views/Battles.vue'
 import Fun from '../views/Fun.vue'
+import Lanes from '../views/Lanes.vue'
+import Agent from '../views/Agent.vue'
+import ShareView from '../views/ShareView.vue'
 
 export default createRouter({
   history: createWebHistory(),
@@ -18,8 +21,11 @@ export default createRouter({
     { path: '/personal', name: 'personal', component: Personal },
     { path: '/rankings', name: 'rankings', component: Rankings },
     { path: '/heroes', name: 'heroes', component: Heroes },
+    { path: '/lanes', name: 'lanes', component: Lanes },
     { path: '/party', name: 'party', component: Party },
     { path: '/battles', name: 'battles', component: Battles },
-    { path: '/fun', name: 'fun', component: Fun }
+    { path: '/fun', name: 'fun', component: Fun },
+    { path: '/agent', name: 'agent', component: Agent },
+    { path: '/share/:token', name: 'share', component: ShareView, meta: { minimalLayout: true } }
   ]
 })

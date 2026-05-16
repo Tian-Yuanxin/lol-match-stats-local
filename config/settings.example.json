@@ -13,6 +13,8 @@
     "entitlement_token": "",
     "auto_entitlement_from_lcu": true,
     "verify_ssl": false,
+    "timeout_seconds": 30,
+    "summary_retries": 3,
     "page_count": 100,
     "league_session_token": "",
     "servers": {}
@@ -25,6 +27,16 @@
     "page_size": 20,
     "party_min_bound_players": 2,
     "max_games_per_sync": 500,
-    "party_only": true
+    "max_list_positions_per_sync": 15000,
+    "party_only": true,
+    "stop_on_known_page": true
+  },
+  "llm": {
+    "api_key": "",
+    "api_base": "https://api.deepseek.com",
+    "model": "deepseek-chat",
+    "timeout_seconds": 180,
+    "max_retries": 4,
+    "proxy": ""
   }
 }

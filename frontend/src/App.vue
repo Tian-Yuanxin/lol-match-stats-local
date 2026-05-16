@@ -1,6 +1,6 @@
 <template>
   <div class="layout">
-    <div class="global-filters card">
+    <div v-if="!minimalLayout" class="global-filters card">
       <div class="gf-row">
         <span class="gf-label">统计时间</span>
         <input v-model="fromLocal" type="datetime-local" class="gf-dt" step="60" />
@@ -15,27 +15,33 @@
         <button type="button" class="gf-chip" @click="presetLast24h">最近24小时</button>
       </div>
       <p class="muted gf-hint">
-        仅作用于统计接口（总览、排行榜、个人、开黑、整活等）；时间按本机浏览器时区转为毫秒，与客户端对局时间一致。「今晚」：≥ 当日 18:00 为当晚进行中（当日 18:00 至今）；0:00–4:00 仍算昨夜延续（昨 18:00 至今）；4:00–18:00 为昨夜已结束（昨 18:00 至今日 4:00）。
+        作用于统计接口与 AI 助手；时间按本机浏览器时区转为毫秒，与客户端对局时间一致。「今晚」：≥ 当日 18:00 为当晚进行中（当日 18:00 至今）；0:00–4:00 仍算昨夜延续（昨 18:00 至今）；4:00–18:00 为昨夜已结束（昨 18:00 至今日 4:00）。
       </p>
     </div>
-    <nav class="nav">
+    <nav v-if="!minimalLayout" class="nav">
       <RouterLink to="/">总览</RouterLink>
       <RouterLink to="/users">玩家管理</RouterLink>
       <RouterLink to="/sync">同步战绩</RouterLink>
       <RouterLink to="/personal">个人数据</RouterLink>
       <RouterLink to="/rankings">排行榜</RouterLink>
       <RouterLink to="/heroes">英雄分析</RouterLink>
+      <RouterLink to="/lanes">峡谷分路</RouterLink>
       <RouterLink to="/party">开黑组合</RouterLink>
       <RouterLink to="/battles">战绩列表</RouterLink>
       <RouterLink to="/fun">整活</RouterLink>
+      <RouterLink to="/agent">AI 助手</RouterLink>
     </nav>
     <RouterView />
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { statsTimeRangeFromStorage, statsTimeRangeToStorage } from './api/http'
+
+const route = useRoute()
+const minimalLayout = computed(() => route.meta?.minimalLayout === true)
 
 const fromLocal = ref('')
 const toLocal = ref('')

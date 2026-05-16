@@ -10,7 +10,9 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:5050',
-        changeOrigin: true
+        changeOrigin: true,
+        timeout: 30 * 60 * 1000,
+        proxyTimeout: 30 * 60 * 1000
       }
     }
   }

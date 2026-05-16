@@ -21,7 +21,7 @@ from flask_cors import CORS
 import analysis
 import fun_analysis
 import game_modes
-from llm_chat import run_llm_chat_turns
+from llm_chat import LlmUpstreamError, llm_status_dict, run_llm_chat_turns
 from llm_tools import TOOL_DEFINITIONS, flask_test_client_getter
 from champions import (
     communitydragon_champion_icon_url,
@@ -33,12 +33,14 @@ from db import (
     backfill_battle_detail_user_row_ids,
     count_battles,
     count_ephemeral_battles,
+    create_llm_share,
     create_squad,
     delete_ephemeral_battles,
     delete_highlight,
     delete_squad,
     get_battle_by_game_id,
     get_conn,
+    get_llm_share,
     get_user,
     get_user_by_game_tag,
     init_db,
@@ -187,6 +189,28 @@ def _game_tag_from_payload(payload: dict) -> tuple[str, str]:
         if p:
             gn, tl = p
     return gn, tl
+
+
+def _match_sync_kwargs(payload: dict) -> dict[str, Any]:
+    """从 POST body / settings 解析战绩同步选项。"""
+    sync_cfg = SETTINGS.get("sync") or {}
+    party_only = payload.get("party_only")
+    if party_only is None:
+        party_only = bool(sync_cfg.get("party_only", True))
+    else:
+        party_only = bool(party_only)
+    stop_on_known_page = payload.get("stop_on_known_page")
+    if stop_on_known_page is None:
+        stop_on_known_page = bool(sync_cfg.get("stop_on_known_page", True))
+    else:
+        stop_on_known_page = bool(stop_on_known_page)
+    start_index = payload.get("start_index")
+    return {
+        "party_only": party_only,
+        "older_only": bool(payload.get("older_only", False)),
+        "start_index": int(start_index) if start_index is not None else None,
+        "stop_on_known_page": stop_on_known_page,
+    }
 
 
 def fail(message: str, code: str = "error", status: int = 400):
@@ -949,68 +973,11 @@ def api_sync_current():
 
 @app.post("/api/sync")
 def api_sync():
-    """触发战绩同步：默认同步所有已绑定账号（逐个 puuid）。body 可传 party_only:false 拉取全部对局。"""
+    """触发战绩同步：默认同步所有已绑定账号（逐个 puuid）。body 可传 party_only:false 拉取全部对局；older_only:true 只补更早对局。"""
     payload = request.get_json(silent=True) or {}
     uid = payload.get("user_id")
     max_games = payload.get("max_games")
-    party_only = payload.get("party_only")
-    if party_only is None:
-        party_only = bool((SETTINGS.get("sync") or {}).get("party_only", True))
-    else:
-        party_only = bool(party_only)
-
-    with get_conn(DB_PATH) as conn:
-        users = list_users(conn)
-    if not users:
-        return fail("请先绑定至少一名好友账号", code="validation")
-
-    targets = users
-    if uid is not None:
-        targets = [u for u in users if int(u["id"]) == int(uid)]
-        if not targets:
-            return fail("指定的 user_id 不存在", code="not_found", status=404)
-    else:
-        gn, tl = _game_tag_from_payload(payload)
-        if gn and tl:
-            with get_conn(DB_PATH) as conn:
-                u = get_user_by_game_tag(conn, gn, tl)
-            if not u:
-                return fail(
-                    "未找到该游戏名+标签；请确认已绑定（与客户端 Riot ID 一致）",
-                    code="not_found",
-                    status=404,
-                )
-            targets = [u]
-
-    results = []
-    max_games_i = int(max_games) if max_games is not None else None
-
-    for u in targets:
-        try:
-            r = sync_user_matches(DB_PATH, SETTINGS, u["puuid"], max_games=max_games_i, party_only=party_only)
-            r["display_name"] = u["display_name"]
-            results.append(r)
-        except Exception as e:
-            logger.warning("同步用户 %s 失败: %s", u["id"], e)
-            results.append({"ok": False, "display_name": u["display_name"], "error": str(e)})
-
-    return ok({"results": results})
-
-
-@app.post("/api/cache/sync")
-def api_cache_sync():
-    """
-    按正式同步流程拉取一名或多名已绑定玩家的战绩，但新入库的对局一律为会话缓存（ephemeral），不计入统计，
-    关闭后端进程时删除。参数与 POST /api/sync 相同：riot_id / user_id / party_only / max_games；留空账号则对全员逐个缓存。
-    """
-    payload = request.get_json(silent=True) or {}
-    uid = payload.get("user_id")
-    max_games = payload.get("max_games")
-    party_only = payload.get("party_only")
-    if party_only is None:
-        party_only = bool((SETTINGS.get("sync") or {}).get("party_only", True))
-    else:
-        party_only = bool(party_only)
+    sync_opts = _match_sync_kwargs(payload)
 
     with get_conn(DB_PATH) as conn:
         users = list_users(conn)
@@ -1045,14 +1012,81 @@ def api_cache_sync():
                 SETTINGS,
                 u["puuid"],
                 max_games=max_games_i,
-                party_only=party_only,
+                **sync_opts,
+            )
+            r["display_name"] = u["display_name"]
+            results.append(r)
+        except Exception as e:
+            logger.warning("同步用户 %s 失败: %s", u["id"], e)
+            err = str(e)
+            if "locked" in err.lower():
+                err = (
+                    "database is locked：数据库正被其它请求占用。"
+                    "请关闭 DB 浏览器、避免同时全员同步与浏览统计，重启后端后再试。"
+                )
+            results.append({"ok": False, "display_name": u["display_name"], "error": err})
+
+    return ok({"results": results})
+
+
+@app.post("/api/cache/sync")
+def api_cache_sync():
+    """
+    按正式同步流程拉取一名或多名已绑定玩家的战绩，但新入库的对局一律为会话缓存（ephemeral），不计入统计，
+    关闭后端进程时删除。参数与 POST /api/sync 相同：riot_id / user_id / party_only / max_games / older_only 等；留空账号则对全员逐个缓存。
+    """
+    payload = request.get_json(silent=True) or {}
+    uid = payload.get("user_id")
+    max_games = payload.get("max_games")
+    sync_opts = _match_sync_kwargs(payload)
+
+    with get_conn(DB_PATH) as conn:
+        users = list_users(conn)
+    if not users:
+        return fail("请先绑定至少一名好友账号", code="validation")
+
+    targets = users
+    if uid is not None:
+        targets = [u for u in users if int(u["id"]) == int(uid)]
+        if not targets:
+            return fail("指定的 user_id 不存在", code="not_found", status=404)
+    else:
+        gn, tl = _game_tag_from_payload(payload)
+        if gn and tl:
+            with get_conn(DB_PATH) as conn:
+                u = get_user_by_game_tag(conn, gn, tl)
+            if not u:
+                return fail(
+                    "未找到该游戏名+标签；请确认已绑定（与客户端 Riot ID 一致）",
+                    code="not_found",
+                    status=404,
+                )
+            targets = [u]
+
+    results = []
+    max_games_i = int(max_games) if max_games is not None else None
+
+    for u in targets:
+        try:
+            r = sync_user_matches(
+                DB_PATH,
+                SETTINGS,
+                u["puuid"],
+                max_games=max_games_i,
                 cache_sync=True,
+                **sync_opts,
             )
             r["display_name"] = u["display_name"]
             results.append(r)
         except Exception as e:
             logger.warning("缓存同步用户 %s 失败: %s", u["id"], e)
-            results.append({"ok": False, "display_name": u["display_name"], "error": str(e)})
+            err = str(e)
+            if "locked" in err.lower():
+                err = (
+                    "database is locked：数据库正被其它请求占用。"
+                    "请关闭 DB 浏览器、避免同时全员同步与浏览统计，重启后端后再试。"
+                )
+            results.append({"ok": False, "display_name": u["display_name"], "error": err})
 
     return ok({"results": results, "cache_sync": True})
 
@@ -1085,7 +1119,11 @@ def api_user_trends(user_id: int):
 
 @app.get("/api/stats/duo")
 def api_stats_duo():
-    """同队双排统计；默认 mode=sr_like。query：user_a user_b 为 user.id"""
+    """
+    同队统计；query：user_a、user_b 为 user.id。
+    可选 champion_id：两人同队且其中至少一人使用该英雄；
+    champion_id_a / champion_id_b：仅统计 A 或 B 玩该英雄的同队局。
+    """
     try:
         ua = int(request.args.get("user_a") or request.args.get("user_id_a") or 0)
         ub = int(request.args.get("user_b") or request.args.get("user_id_b") or 0)
@@ -1094,12 +1132,31 @@ def api_stats_duo():
     if ua <= 0 or ub <= 0:
         return fail("请提供 user_a 与 user_b（绑定用户的数字 id）", code="validation")
     mode = game_modes.normalize_mode_arg(request.args.get("mode") or "sr_like")
+
+    def _opt_cid(key: str) -> int | None:
+        raw = request.args.get(key)
+        if raw is None or str(raw).strip() == "":
+            return None
+        return int(raw)
+
+    try:
+        cid = _opt_cid("champion_id")
+        cid_a = _opt_cid("champion_id_a")
+        cid_b = _opt_cid("champion_id_b")
+    except ValueError:
+        return fail("champion_id 须为整数", code="validation")
+
+    recent_limit = int(request.args.get("recent_limit") or 15)
     data = analysis.duo_same_team_stats(
         DB_PATH,
         ua,
         ub,
         mode_bucket=mode,
         include_ephemeral=_include_ephemeral_query(),
+        champion_id=cid,
+        champion_id_a=cid_a,
+        champion_id_b=cid_b,
+        recent_limit=recent_limit,
         **_time_filter_kwargs(),
     )
     if not data.pop("ok", True):
@@ -1133,6 +1190,33 @@ def api_rankings():
         kind=kind,
         limit=limit,
         mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/rankings/metric-boxplots")
+def api_rankings_metric_boxplots():
+    """队内各玩家单场指标箱线图数据（与排行榜同玩法 / 时间 / 是否含缓存局）。"""
+    min_g = max(1, int(request.args.get("min_games") or 3))
+    data = analysis.rankings_metric_boxplots(
+        DB_PATH,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        min_games=min_g,
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/lane-performance")
+def api_lane_performance():
+    """召唤师峡谷分路表现：各玩家在哪条分路胜率更高（不按其它玩法分桶）。"""
+    min_g = max(1, int(request.args.get("min_games_per_lane") or request.args.get("min_games") or 3))
+    data = analysis.lane_performance_stats(
+        DB_PATH,
+        min_games_per_lane=min_g,
         include_ephemeral=_include_ephemeral_query(),
         **_time_filter_kwargs(),
     )
@@ -1455,10 +1539,29 @@ def api_battles():
     page = max(int(request.args.get("page") or 1), 1)
     limit = min(max(int(request.args.get("limit") or 30), 1), 200)
     offset = (page - 1) * limit
+    mode = _mode_query_param()
+    ie = _include_ephemeral_query()
+    tf = _time_filter_kwargs()
     with get_conn(DB_PATH) as conn:
-        rows = query_battles_page(conn, limit=limit, offset=offset)
-        total = count_battles(conn)
-    return ok({"page": page, "limit": limit, "total": total, "items": rows})
+        rows = query_battles_page(
+            conn,
+            limit=limit,
+            offset=offset,
+            mode_bucket=mode,
+            include_ephemeral=ie,
+            **tf,
+        )
+        total = count_battles(conn, mode_bucket=mode, include_ephemeral=ie, **tf)
+    return ok(
+        {
+            "page": page,
+            "limit": limit,
+            "total": total,
+            "items": rows,
+            "mode_bucket": mode,
+            "stats_include_ephemeral": ie,
+        }
+    )
 
 
 @app.get("/api/battles/rich")
@@ -1478,9 +1581,20 @@ def api_battles_rich():
         except ValueError:
             focus_uid = None
 
+    mode = _mode_query_param()
+    ie = _include_ephemeral_query()
+    tf = _time_filter_kwargs()
+
     with get_conn(DB_PATH) as conn:
-        chunks = query_battles_rich_page(conn, limit=limit, offset=offset)
-        total = count_battles(conn)
+        chunks = query_battles_rich_page(
+            conn,
+            limit=limit,
+            offset=offset,
+            mode_bucket=mode,
+            include_ephemeral=ie,
+            **tf,
+        )
+        total = count_battles(conn, mode_bucket=mode, include_ephemeral=ie, **tf)
 
     items: list[dict[str, Any]] = []
     for chunk in chunks:
@@ -1499,7 +1613,17 @@ def api_battles_rich():
                     break
         items.append({"battle": battle, "participants": parts, "focus_participant": focus_p})
 
-    return ok({"page": page, "limit": limit, "total": total, "items": items})
+    return ok(
+        {
+            "page": page,
+            "limit": limit,
+            "total": total,
+            "items": items,
+            "mode_bucket": mode,
+            "mode_label": game_modes.MODE_BUCKET_LABELS.get(mode, mode),
+            "stats_include_ephemeral": ie,
+        }
+    )
 
 
 @app.get("/api/games/<int:game_id>/details")
@@ -1543,6 +1667,61 @@ def api_cache_clear_all():
     with get_conn(DB_PATH) as conn:
         n = delete_ephemeral_battles(conn)
     return ok({"deleted_battles": n})
+
+
+def _sanitize_share_messages(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for m in raw:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = str(m.get("content") or "").strip()
+        if not content:
+            continue
+        out.append({"role": str(role), "content": content})
+    return out
+
+
+@app.post("/api/llm/shares")
+def api_llm_share_create():
+    """
+    保存当前 AI 对话并生成分享 token。Body: { messages, title?, meta? }
+    返回 share_token、share_path（前端拼完整 URL）。
+    """
+    payload = request.get_json(silent=True) or {}
+    clean = _sanitize_share_messages(payload.get("messages"))
+    if not clean:
+        return fail("messages 须包含至少一条有效 user/assistant 对话", code="validation")
+
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        first = next((m["content"] for m in clean if m["role"] == "user"), "AI 分析")
+        title = first[:80] + ("…" if len(first) > 80 else "")
+
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    with get_conn(DB_PATH) as conn:
+        token = create_llm_share(conn, title=title, messages=clean, meta=meta)
+    return ok({"share_token": token, "share_path": f"/share/{token}"})
+
+
+@app.get("/api/llm/shares/<share_token>")
+def api_llm_share_get(share_token: str):
+    """读取已分享的 AI 对话（只读）。"""
+    with get_conn(DB_PATH) as conn:
+        row = get_llm_share(conn, share_token)
+    if not row:
+        return fail("分享不存在或已失效", code="not_found", status=404)
+    return ok(row)
+
+
+@app.get("/api/llm/status")
+def api_llm_status():
+    """LLM 是否已配置及当前模型/基址（不返回密钥）。"""
+    return ok(llm_status_dict())
 
 
 @app.get("/api/llm/tools")
@@ -1609,6 +1788,9 @@ def api_llm_chat():
     except requests.HTTPError as e:
         logger.warning("LLM chat HTTPError: %s", e)
         return fail(f"上游 LLM 请求失败: {e}", code="llm_upstream", status=502)
+    except LlmUpstreamError as e:
+        logger.warning("LLM chat 网络错误: %s", e)
+        return fail(str(e), code="llm_upstream", status=502)
     except Exception as e:
         logger.warning("LLM chat 失败: %s", e)
         return fail(str(e), code="llm", status=502)
@@ -1625,7 +1807,11 @@ def api_llm_chat():
             }
         ), st
 
-    body: dict[str, Any] = {"ok": True, "answer": out.get("answer", "")}
+    body: dict[str, Any] = {
+        "ok": True,
+        "answer": out.get("answer", ""),
+        "context_messages": out.get("context_messages"),
+    }
     if debug and out.get("debug_rounds") is not None:
         body["debug_rounds"] = out["debug_rounds"]
     return jsonify(body)

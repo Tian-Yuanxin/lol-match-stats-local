@@ -28,8 +28,9 @@
           <div>平均 KDA <strong>{{ stats.avg_kda }}</strong></div>
         </div>
         <div>
-          <div>MVP（近似）{{ stats.mvp_count }} — 率 {{ stats.mvp_rate }}%</div>
+          <div>MVP（队内最佳近似）{{ stats.mvp_count }} — 率 {{ stats.mvp_rate }}%</div>
           <div class="muted">败方 MVP {{ stats.loss_side_mvp_count }}</div>
+          <p v-if="stats.mvp_note" class="muted rating-hint">{{ stats.mvp_note }}</p>
           <div class="muted">趣味躺赢场次 {{ stats.fun_lay_wins }}</div>
           <div class="muted">平均参团率 {{ stats.avg_kill_participation }}%</div>
         </div>
@@ -77,6 +78,7 @@ let chart
 const laneNote = computed(() => stats.value.lane_avg_score_rank_note || '非召唤师峡谷或未包含峡谷场次时不展示分路图。')
 
 const laneChartOk = computed(() => {
+  if (mode.value !== 'all' && mode.value !== 'sr_like') return false
   const lanes = stats.value.lane_avg_score_rank
   return Array.isArray(lanes) && lanes.length > 0
 })
