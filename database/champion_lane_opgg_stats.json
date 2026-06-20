@@ -1,0 +1,1596 @@
+{
+  "上单": {
+    "86": {
+      "tier": 1,
+      "rank": 1,
+      "pick_rate": 0.0807416,
+      "role_rate": 0.931282
+    },
+    "41": {
+      "tier": 2,
+      "rank": 9,
+      "pick_rate": 0.0506769,
+      "role_rate": 0.914432
+    },
+    "79": {
+      "tier": 4,
+      "rank": 47,
+      "pick_rate": 0.0223828,
+      "role_rate": 0.61366
+    },
+    "887": {
+      "tier": 5,
+      "rank": 55,
+      "pick_rate": 0.0192336,
+      "role_rate": 0.634802
+    },
+    "150": {
+      "tier": 4,
+      "rank": 39,
+      "pick_rate": 0.0340446,
+      "role_rate": 0.983362
+    },
+    "75": {
+      "tier": 4,
+      "rank": 27,
+      "pick_rate": 0.0336664,
+      "role_rate": 0.729913
+    },
+    "122": {
+      "tier": 2,
+      "rank": 14,
+      "pick_rate": 0.0709244,
+      "role_rate": 0.88187
+    },
+    "13": {
+      "tier": 5,
+      "rank": 58,
+      "pick_rate": 0.00842836,
+      "role_rate": 0.190843
+    },
+    "68": {
+      "tier": 5,
+      "rank": 57,
+      "pick_rate": 0.0215981,
+      "role_rate": 0.843944
+    },
+    "58": {
+      "tier": 3,
+      "rank": 24,
+      "pick_rate": 0.0484425,
+      "role_rate": 0.94608
+    },
+    "92": {
+      "tier": 4,
+      "rank": 40,
+      "pick_rate": 0.0285188,
+      "role_rate": 0.68724
+    },
+    "11": {
+      "tier": 5,
+      "rank": 61,
+      "pick_rate": 0.00909216,
+      "role_rate": 0.10419
+    },
+    "90": {
+      "tier": 5,
+      "rank": 59,
+      "pick_rate": 0.00645807,
+      "role_rate": 0.0757224
+    },
+    "54": {
+      "tier": 1,
+      "rank": 2,
+      "pick_rate": 0.0760716,
+      "role_rate": 0.763066
+    },
+    "82": {
+      "tier": 3,
+      "rank": 17,
+      "pick_rate": 0.054408,
+      "role_rate": 0.905913
+    },
+    "36": {
+      "tier": 2,
+      "rank": 8,
+      "pick_rate": 0.0370266,
+      "role_rate": 0.834127
+    },
+    "110": {
+      "tier": 5,
+      "rank": 52,
+      "pick_rate": 0.0154581,
+      "role_rate": 0.185689
+    },
+    "67": {
+      "tier": 4,
+      "rank": 35,
+      "pick_rate": 0.0338435,
+      "role_rate": 0.357833
+    },
+    "106": {
+      "tier": 4,
+      "rank": 33,
+      "pick_rate": 0.0303613,
+      "role_rate": 0.705094
+    },
+    "8": {
+      "tier": 5,
+      "rank": 51,
+      "pick_rate": 0.0139559,
+      "role_rate": 0.200805
+    },
+    "78": {
+      "tier": 4,
+      "rank": 45,
+      "pick_rate": 0.0117,
+      "role_rate": 0.345104
+    },
+    "14": {
+      "tier": 2,
+      "rank": 5,
+      "pick_rate": 0.05612,
+      "role_rate": 0.787196
+    },
+    "517": {
+      "tier": 5,
+      "rank": 49,
+      "pick_rate": 0.0111237,
+      "role_rate": 0.0826592
+    },
+    "875": {
+      "tier": 2,
+      "rank": 7,
+      "pick_rate": 0.0535307,
+      "role_rate": 0.924187
+    },
+    "98": {
+      "tier": 2,
+      "rank": 13,
+      "pick_rate": 0.0360211,
+      "role_rate": 0.741277
+    },
+    "50": {
+      "tier": 5,
+      "rank": 60,
+      "pick_rate": 0.00587442,
+      "role_rate": 0.105098
+    },
+    "5": {
+      "tier": 2,
+      "rank": 15,
+      "pick_rate": 0.0284431,
+      "role_rate": 0.252282
+    },
+    "27": {
+      "tier": 2,
+      "rank": 6,
+      "pick_rate": 0.0257015,
+      "role_rate": 0.830078
+    },
+    "84": {
+      "tier": 4,
+      "rank": 32,
+      "pick_rate": 0.027318,
+      "role_rate": 0.29917
+    },
+    "266": {
+      "tier": 3,
+      "rank": 19,
+      "pick_rate": 0.0548874,
+      "role_rate": 0.821079
+    },
+    "799": {
+      "tier": 4,
+      "rank": 48,
+      "pick_rate": 0.0286154,
+      "role_rate": 0.591741
+    },
+    "34": {
+      "tier": 4,
+      "rank": 46,
+      "pick_rate": 0.0092583,
+      "role_rate": 0.190399
+    },
+    "157": {
+      "tier": 4,
+      "rank": 44,
+      "pick_rate": 0.0298315,
+      "role_rate": 0.249653
+    },
+    "62": {
+      "tier": 4,
+      "rank": 37,
+      "pick_rate": 0.00994287,
+      "role_rate": 0.177236
+    },
+    "893": {
+      "tier": 5,
+      "rank": 56,
+      "pick_rate": 0.00590357,
+      "role_rate": 0.166453
+    },
+    "516": {
+      "tier": 1,
+      "rank": 3,
+      "pick_rate": 0.0392301,
+      "role_rate": 0.955439
+    },
+    "2": {
+      "tier": 3,
+      "rank": 16,
+      "pick_rate": 0.025073,
+      "role_rate": 0.85819
+    },
+    "777": {
+      "tier": 2,
+      "rank": 10,
+      "pick_rate": 0.0659838,
+      "role_rate": 0.511541
+    },
+    "83": {
+      "tier": 3,
+      "rank": 18,
+      "pick_rate": 0.045345,
+      "role_rate": 0.937426
+    },
+    "77": {
+      "tier": 5,
+      "rank": 62,
+      "pick_rate": 0.00594364,
+      "role_rate": 0.219871
+    },
+    "6": {
+      "tier": 4,
+      "rank": 28,
+      "pick_rate": 0.0242912,
+      "role_rate": 0.953671
+    },
+    "19": {
+      "tier": 3,
+      "rank": 22,
+      "pick_rate": 0.0146125,
+      "role_rate": 0.266775
+    },
+    "39": {
+      "tier": 2,
+      "rank": 12,
+      "pick_rate": 0.0420657,
+      "role_rate": 0.6027
+    },
+    "420": {
+      "tier": 4,
+      "rank": 26,
+      "pick_rate": 0.0280339,
+      "role_rate": 0.966513
+    },
+    "904": {
+      "tier": 4,
+      "rank": 42,
+      "pick_rate": 0.0221686,
+      "role_rate": 0.762573
+    },
+    "24": {
+      "tier": 3,
+      "rank": 21,
+      "pick_rate": 0.0486487,
+      "role_rate": 0.676907
+    },
+    "126": {
+      "tier": 4,
+      "rank": 38,
+      "pick_rate": 0.0464143,
+      "role_rate": 0.649044
+    },
+    "31": {
+      "tier": 4,
+      "rank": 29,
+      "pick_rate": 0.0241895,
+      "role_rate": 0.668947
+    },
+    "164": {
+      "tier": 4,
+      "rank": 36,
+      "pick_rate": 0.0228313,
+      "role_rate": 0.680771
+    },
+    "69": {
+      "tier": 5,
+      "rank": 54,
+      "pick_rate": 0.00561611,
+      "role_rate": 0.220079
+    },
+    "85": {
+      "tier": 5,
+      "rank": 50,
+      "pick_rate": 0.0153244,
+      "role_rate": 0.785985
+    },
+    "10": {
+      "tier": 2,
+      "rank": 11,
+      "pick_rate": 0.0273239,
+      "role_rate": 0.816349
+    },
+    "133": {
+      "tier": 4,
+      "rank": 43,
+      "pick_rate": 0.0123733,
+      "role_rate": 0.277282
+    },
+    "897": {
+      "tier": 4,
+      "rank": 41,
+      "pick_rate": 0.0433025,
+      "role_rate": 0.954682
+    },
+    "240": {
+      "tier": 3,
+      "rank": 25,
+      "pick_rate": 0.0144562,
+      "role_rate": 0.898996
+    },
+    "223": {
+      "tier": 3,
+      "rank": 23,
+      "pick_rate": 0.0226703,
+      "role_rate": 0.416731
+    },
+    "48": {
+      "tier": 5,
+      "rank": 53,
+      "pick_rate": 0.0163966,
+      "role_rate": 0.65671
+    },
+    "23": {
+      "tier": 3,
+      "rank": 20,
+      "pick_rate": 0.0323767,
+      "role_rate": 0.824515
+    },
+    "4": {
+      "tier": 5,
+      "rank": 63,
+      "pick_rate": 0.00531372,
+      "role_rate": 0.0880476
+    },
+    "17": {
+      "tier": 1,
+      "rank": 4,
+      "pick_rate": 0.0604901,
+      "role_rate": 0.709451
+    },
+    "80": {
+      "tier": 4,
+      "rank": 30,
+      "pick_rate": 0.0272233,
+      "role_rate": 0.325648
+    },
+    "114": {
+      "tier": 4,
+      "rank": 31,
+      "pick_rate": 0.0287866,
+      "role_rate": 0.938062
+    },
+    "74": {
+      "tier": 4,
+      "rank": 34,
+      "pick_rate": 0.0158413,
+      "role_rate": 0.668702
+    }
+  },
+  "打野": {
+    "79": {
+      "tier": 5,
+      "rank": 46,
+      "pick_rate": 0.00707067,
+      "role_rate": 0.197315
+    },
+    "104": {
+      "tier": 3,
+      "rank": 12,
+      "pick_rate": 0.110747,
+      "role_rate": 0.971002
+    },
+    "887": {
+      "tier": 5,
+      "rank": 59,
+      "pick_rate": 0.0056783,
+      "role_rate": 0.190758
+    },
+    "75": {
+      "tier": 3,
+      "rank": 20,
+      "pick_rate": 0.00757894,
+      "role_rate": 0.167251
+    },
+    "950": {
+      "tier": 3,
+      "rank": 11,
+      "pick_rate": 0.0564082,
+      "role_rate": 0.623489
+    },
+    "56": {
+      "tier": 1,
+      "rank": 1,
+      "pick_rate": 0.0873461,
+      "role_rate": 0.980182
+    },
+    "20": {
+      "tier": 4,
+      "rank": 28,
+      "pick_rate": 0.0187057,
+      "role_rate": 0.739546
+    },
+    "76": {
+      "tier": 4,
+      "rank": 32,
+      "pick_rate": 0.0247656,
+      "role_rate": 0.859962
+    },
+    "122": {
+      "tier": 4,
+      "rank": 34,
+      "pick_rate": 0.00791182,
+      "role_rate": 0.100132
+    },
+    "131": {
+      "tier": 3,
+      "rank": 13,
+      "pick_rate": 0.0662415,
+      "role_rate": 0.581227
+    },
+    "33": {
+      "tier": 2,
+      "rank": 8,
+      "pick_rate": 0.0213316,
+      "role_rate": 0.900242
+    },
+    "421": {
+      "tier": 3,
+      "rank": 16,
+      "pick_rate": 0.0194818,
+      "role_rate": 0.899532
+    },
+    "107": {
+      "tier": 5,
+      "rank": 45,
+      "pick_rate": 0.0362153,
+      "role_rate": 0.912978
+    },
+    "64": {
+      "tier": 1,
+      "rank": 4,
+      "pick_rate": 0.146404,
+      "role_rate": 0.95662
+    },
+    "876": {
+      "tier": 3,
+      "rank": 27,
+      "pick_rate": 0.0259923,
+      "role_rate": 0.97101
+    },
+    "11": {
+      "tier": 2,
+      "rank": 10,
+      "pick_rate": 0.0737327,
+      "role_rate": 0.86001
+    },
+    "54": {
+      "tier": 5,
+      "rank": 53,
+      "pick_rate": 0.00830233,
+      "role_rate": 0.0847668
+    },
+    "36": {
+      "tier": 5,
+      "rank": 54,
+      "pick_rate": 0.0055541,
+      "role_rate": 0.127356
+    },
+    "254": {
+      "tier": 3,
+      "rank": 18,
+      "pick_rate": 0.0570465,
+      "role_rate": 0.93088
+    },
+    "200": {
+      "tier": 3,
+      "rank": 26,
+      "pick_rate": 0.0168699,
+      "role_rate": 0.923232
+    },
+    "106": {
+      "tier": 4,
+      "rank": 41,
+      "pick_rate": 0.0117045,
+      "role_rate": 0.276673
+    },
+    "233": {
+      "tier": 1,
+      "rank": 3,
+      "pick_rate": 0.0519824,
+      "role_rate": 0.892557
+    },
+    "234": {
+      "tier": 3,
+      "rank": 15,
+      "pick_rate": 0.0919427,
+      "role_rate": 0.963876
+    },
+    "517": {
+      "tier": 4,
+      "rank": 31,
+      "pick_rate": 0.0460191,
+      "role_rate": 0.348072
+    },
+    "35": {
+      "tier": 3,
+      "rank": 17,
+      "pick_rate": 0.0514727,
+      "role_rate": 0.7615
+    },
+    "113": {
+      "tier": 4,
+      "rank": 29,
+      "pick_rate": 0.0187426,
+      "role_rate": 0.839568
+    },
+    "102": {
+      "tier": 1,
+      "rank": 5,
+      "pick_rate": 0.0454762,
+      "role_rate": 0.934748
+    },
+    "72": {
+      "tier": 5,
+      "rank": 47,
+      "pick_rate": 0.0098207,
+      "role_rate": 0.601662
+    },
+    "5": {
+      "tier": 2,
+      "rank": 9,
+      "pick_rate": 0.0637545,
+      "role_rate": 0.575583
+    },
+    "32": {
+      "tier": 3,
+      "rank": 25,
+      "pick_rate": 0.0244614,
+      "role_rate": 0.817787
+    },
+    "427": {
+      "tier": 4,
+      "rank": 38,
+      "pick_rate": 0.0101861,
+      "role_rate": 0.788223
+    },
+    "266": {
+      "tier": 4,
+      "rank": 33,
+      "pick_rate": 0.00978741,
+      "role_rate": 0.149027
+    },
+    "799": {
+      "tier": 5,
+      "rank": 57,
+      "pick_rate": 0.0168008,
+      "role_rate": 0.35363
+    },
+    "245": {
+      "tier": 3,
+      "rank": 22,
+      "pick_rate": 0.0413724,
+      "role_rate": 0.548599
+    },
+    "60": {
+      "tier": 4,
+      "rank": 37,
+      "pick_rate": 0.0177751,
+      "role_rate": 0.70622
+    },
+    "62": {
+      "tier": 2,
+      "rank": 6,
+      "pick_rate": 0.043471,
+      "role_rate": 0.788727
+    },
+    "77": {
+      "tier": 3,
+      "rank": 23,
+      "pick_rate": 0.0201976,
+      "role_rate": 0.760506
+    },
+    "19": {
+      "tier": 1,
+      "rank": 2,
+      "pick_rate": 0.0388146,
+      "role_rate": 0.721279
+    },
+    "28": {
+      "tier": 3,
+      "rank": 19,
+      "pick_rate": 0.0260359,
+      "role_rate": 0.964811
+    },
+    "59": {
+      "tier": 3,
+      "rank": 14,
+      "pick_rate": 0.0623987,
+      "role_rate": 0.90666
+    },
+    "143": {
+      "tier": 4,
+      "rank": 42,
+      "pick_rate": 0.00742288,
+      "role_rate": 0.180867
+    },
+    "154": {
+      "tier": 4,
+      "rank": 36,
+      "pick_rate": 0.0200154,
+      "role_rate": 0.711564
+    },
+    "904": {
+      "tier": 4,
+      "rank": 43,
+      "pick_rate": 0.00547249,
+      "role_rate": 0.191608
+    },
+    "24": {
+      "tier": 4,
+      "rank": 39,
+      "pick_rate": 0.0211154,
+      "role_rate": 0.299049
+    },
+    "238": {
+      "tier": 5,
+      "rank": 58,
+      "pick_rate": 0.0218416,
+      "role_rate": 0.210093
+    },
+    "126": {
+      "tier": 5,
+      "rank": 48,
+      "pick_rate": 0.0165918,
+      "role_rate": 0.236158
+    },
+    "30": {
+      "tier": 5,
+      "rank": 55,
+      "pick_rate": 0.0129999,
+      "role_rate": 0.562266
+    },
+    "121": {
+      "tier": 4,
+      "rank": 30,
+      "pick_rate": 0.0520296,
+      "role_rate": 0.992273
+    },
+    "141": {
+      "tier": 2,
+      "rank": 7,
+      "pick_rate": 0.0837796,
+      "role_rate": 0.949449
+    },
+    "133": {
+      "tier": 5,
+      "rank": 51,
+      "pick_rate": 0.0269526,
+      "role_rate": 0.614784
+    },
+    "246": {
+      "tier": 5,
+      "rank": 60,
+      "pick_rate": 0.00944737,
+      "role_rate": 0.298676
+    },
+    "203": {
+      "tier": 4,
+      "rank": 40,
+      "pick_rate": 0.0230715,
+      "role_rate": 0.962505
+    },
+    "91": {
+      "tier": 3,
+      "rank": 21,
+      "pick_rate": 0.0438314,
+      "role_rate": 0.643543
+    },
+    "163": {
+      "tier": 5,
+      "rank": 49,
+      "pick_rate": 0.00537119,
+      "role_rate": 0.266882
+    },
+    "48": {
+      "tier": 5,
+      "rank": 44,
+      "pick_rate": 0.00711112,
+      "role_rate": 0.289898
+    },
+    "17": {
+      "tier": 5,
+      "rank": 52,
+      "pick_rate": 0.00722995,
+      "role_rate": 0.0863098
+    },
+    "80": {
+      "tier": 5,
+      "rank": 56,
+      "pick_rate": 0.0128549,
+      "role_rate": 0.156518
+    },
+    "9": {
+      "tier": 3,
+      "rank": 24,
+      "pick_rate": 0.0206859,
+      "role_rate": 0.683767
+    },
+    "105": {
+      "tier": 5,
+      "rank": 50,
+      "pick_rate": 0.00656598,
+      "role_rate": 0.0920528
+    },
+    "120": {
+      "tier": 4,
+      "rank": 35,
+      "pick_rate": 0.0347055,
+      "role_rate": 0.996158
+    }
+  },
+  "中单": {
+    "3": {
+      "tier": 3,
+      "rank": 23,
+      "pick_rate": 0.0395457,
+      "role_rate": 0.784274
+    },
+    "950": {
+      "tier": 2,
+      "rank": 10,
+      "pick_rate": 0.0279751,
+      "role_rate": 0.30779
+    },
+    "20": {
+      "tier": 4,
+      "rank": 53,
+      "pick_rate": 0.00514467,
+      "role_rate": 0.202462
+    },
+    "131": {
+      "tier": 1,
+      "rank": 7,
+      "pick_rate": 0.0459072,
+      "role_rate": 0.400953
+    },
+    "13": {
+      "tier": 3,
+      "rank": 41,
+      "pick_rate": 0.034743,
+      "role_rate": 0.797047
+    },
+    "99": {
+      "tier": 1,
+      "rank": 8,
+      "pick_rate": 0.0432549,
+      "role_rate": 0.331082
+    },
+    "7": {
+      "tier": 3,
+      "rank": 26,
+      "pick_rate": 0.0389657,
+      "role_rate": 0.847537
+    },
+    "92": {
+      "tier": 3,
+      "rank": 30,
+      "pick_rate": 0.0105871,
+      "role_rate": 0.258485
+    },
+    "127": {
+      "tier": 2,
+      "rank": 12,
+      "pick_rate": 0.0451514,
+      "role_rate": 0.896911
+    },
+    "90": {
+      "tier": 1,
+      "rank": 5,
+      "pick_rate": 0.0744937,
+      "role_rate": 0.88496
+    },
+    "54": {
+      "tier": 3,
+      "rank": 39,
+      "pick_rate": 0.00956081,
+      "role_rate": 0.0971666
+    },
+    "800": {
+      "tier": 4,
+      "rank": 52,
+      "pick_rate": 0.0356103,
+      "role_rate": 0.487796
+    },
+    "25": {
+      "tier": 4,
+      "rank": 50,
+      "pick_rate": 0.00511123,
+      "role_rate": 0.0841404
+    },
+    "45": {
+      "tier": 2,
+      "rank": 14,
+      "pick_rate": 0.0415447,
+      "role_rate": 0.731754
+    },
+    "711": {
+      "tier": 2,
+      "rank": 15,
+      "pick_rate": 0.0273426,
+      "role_rate": 0.947892
+    },
+    "161": {
+      "tier": 3,
+      "rank": 28,
+      "pick_rate": 0.0144869,
+      "role_rate": 0.245506
+    },
+    "63": {
+      "tier": 3,
+      "rank": 33,
+      "pick_rate": 0.0154085,
+      "role_rate": 0.152773
+    },
+    "8": {
+      "tier": 1,
+      "rank": 4,
+      "pick_rate": 0.0483701,
+      "role_rate": 0.70514
+    },
+    "112": {
+      "tier": 1,
+      "rank": 6,
+      "pick_rate": 0.0956459,
+      "role_rate": 0.942197
+    },
+    "14": {
+      "tier": 3,
+      "rank": 32,
+      "pick_rate": 0.00909406,
+      "role_rate": 0.129243
+    },
+    "517": {
+      "tier": 2,
+      "rank": 21,
+      "pick_rate": 0.0650957,
+      "role_rate": 0.490094
+    },
+    "901": {
+      "tier": 5,
+      "rank": 55,
+      "pick_rate": 0.0100588,
+      "role_rate": 0.0756454
+    },
+    "50": {
+      "tier": 3,
+      "rank": 40,
+      "pick_rate": 0.00797681,
+      "role_rate": 0.144591
+    },
+    "5": {
+      "tier": 2,
+      "rank": 13,
+      "pick_rate": 0.0179407,
+      "role_rate": 0.161225
+    },
+    "134": {
+      "tier": 3,
+      "rank": 31,
+      "pick_rate": 0.0387571,
+      "role_rate": 0.914631
+    },
+    "103": {
+      "tier": 1,
+      "rank": 3,
+      "pick_rate": 0.099934,
+      "role_rate": 0.967801
+    },
+    "136": {
+      "tier": 3,
+      "rank": 36,
+      "pick_rate": 0.0196488,
+      "role_rate": 0.714321
+    },
+    "268": {
+      "tier": 5,
+      "rank": 54,
+      "pick_rate": 0.0160428,
+      "role_rate": 0.923341
+    },
+    "84": {
+      "tier": 2,
+      "rank": 17,
+      "pick_rate": 0.0628019,
+      "role_rate": 0.696828
+    },
+    "166": {
+      "tier": 3,
+      "rank": 37,
+      "pick_rate": 0.0231962,
+      "role_rate": 0.883827
+    },
+    "1": {
+      "tier": 2,
+      "rank": 22,
+      "pick_rate": 0.0279737,
+      "role_rate": 0.842162
+    },
+    "34": {
+      "tier": 3,
+      "rank": 25,
+      "pick_rate": 0.0306818,
+      "role_rate": 0.639289
+    },
+    "157": {
+      "tier": 2,
+      "rank": 18,
+      "pick_rate": 0.0771169,
+      "role_rate": 0.653874
+    },
+    "245": {
+      "tier": 2,
+      "rank": 19,
+      "pick_rate": 0.0318325,
+      "role_rate": 0.420156
+    },
+    "893": {
+      "tier": 3,
+      "rank": 34,
+      "pick_rate": 0.0283372,
+      "role_rate": 0.8095
+    },
+    "61": {
+      "tier": 4,
+      "rank": 46,
+      "pick_rate": 0.0349476,
+      "role_rate": 0.965872
+    },
+    "777": {
+      "tier": 2,
+      "rank": 20,
+      "pick_rate": 0.0606357,
+      "role_rate": 0.476272
+    },
+    "39": {
+      "tier": 3,
+      "rank": 29,
+      "pick_rate": 0.0264497,
+      "role_rate": 0.383953
+    },
+    "238": {
+      "tier": 2,
+      "rank": 11,
+      "pick_rate": 0.0765739,
+      "role_rate": 0.733167
+    },
+    "101": {
+      "tier": 1,
+      "rank": 2,
+      "pick_rate": 0.0555551,
+      "role_rate": 0.561296
+    },
+    "126": {
+      "tier": 4,
+      "rank": 49,
+      "pick_rate": 0.00758414,
+      "role_rate": 0.107451
+    },
+    "142": {
+      "tier": 3,
+      "rank": 27,
+      "pick_rate": 0.0286497,
+      "role_rate": 0.734117
+    },
+    "115": {
+      "tier": 4,
+      "rank": 47,
+      "pick_rate": 0.00859855,
+      "role_rate": 0.291884
+    },
+    "31": {
+      "tier": 4,
+      "rank": 48,
+      "pick_rate": 0.00598036,
+      "role_rate": 0.167562
+    },
+    "38": {
+      "tier": 3,
+      "rank": 38,
+      "pick_rate": 0.0253185,
+      "role_rate": 0.955527
+    },
+    "69": {
+      "tier": 3,
+      "rank": 43,
+      "pick_rate": 0.0171137,
+      "role_rate": 0.679468
+    },
+    "55": {
+      "tier": 1,
+      "rank": 9,
+      "pick_rate": 0.0723721,
+      "role_rate": 0.913403
+    },
+    "10": {
+      "tier": 3,
+      "rank": 45,
+      "pick_rate": 0.00515546,
+      "role_rate": 0.156057
+    },
+    "246": {
+      "tier": 3,
+      "rank": 42,
+      "pick_rate": 0.0201583,
+      "role_rate": 0.634367
+    },
+    "91": {
+      "tier": 3,
+      "rank": 35,
+      "pick_rate": 0.0234982,
+      "role_rate": 0.343418
+    },
+    "163": {
+      "tier": 4,
+      "rank": 51,
+      "pick_rate": 0.0126217,
+      "role_rate": 0.624255
+    },
+    "4": {
+      "tier": 2,
+      "rank": 16,
+      "pick_rate": 0.0502888,
+      "role_rate": 0.844255
+    },
+    "80": {
+      "tier": 3,
+      "rank": 44,
+      "pick_rate": 0.0097086,
+      "role_rate": 0.117665
+    },
+    "105": {
+      "tier": 1,
+      "rank": 1,
+      "pick_rate": 0.0626225,
+      "role_rate": 0.873904
+    },
+    "910": {
+      "tier": 3,
+      "rank": 24,
+      "pick_rate": 0.0337502,
+      "role_rate": 0.735274
+    }
+  },
+  "射手": {
+    "895": {
+      "tier": 3,
+      "rank": 24,
+      "pick_rate": 0.0117817,
+      "role_rate": 0.987948
+    },
+    "119": {
+      "tier": 4,
+      "rank": 33,
+      "pick_rate": 0.0389476,
+      "role_rate": 0.950056
+    },
+    "236": {
+      "tier": 3,
+      "rank": 22,
+      "pick_rate": 0.0860686,
+      "role_rate": 0.967263
+    },
+    "800": {
+      "tier": 5,
+      "rank": 35,
+      "pick_rate": 0.0131988,
+      "role_rate": 0.184105
+    },
+    "21": {
+      "tier": 2,
+      "rank": 9,
+      "pick_rate": 0.0858532,
+      "role_rate": 0.957715
+    },
+    "110": {
+      "tier": 3,
+      "rank": 21,
+      "pick_rate": 0.060871,
+      "role_rate": 0.754384
+    },
+    "45": {
+      "tier": 3,
+      "rank": 20,
+      "pick_rate": 0.00900177,
+      "role_rate": 0.161453
+    },
+    "67": {
+      "tier": 3,
+      "rank": 18,
+      "pick_rate": 0.0557622,
+      "role_rate": 0.608269
+    },
+    "161": {
+      "tier": 3,
+      "rank": 26,
+      "pick_rate": 0.00654148,
+      "role_rate": 0.112884
+    },
+    "63": {
+      "tier": 1,
+      "rank": 4,
+      "pick_rate": 0.0319605,
+      "role_rate": 0.322678
+    },
+    "8": {
+      "tier": 4,
+      "rank": 32,
+      "pick_rate": 0.00625226,
+      "role_rate": 0.092812
+    },
+    "360": {
+      "tier": 3,
+      "rank": 16,
+      "pick_rate": 0.0508257,
+      "role_rate": 0.988645
+    },
+    "235": {
+      "tier": 1,
+      "rank": 2,
+      "pick_rate": 0.0579873,
+      "role_rate": 0.442106
+    },
+    "147": {
+      "tier": 2,
+      "rank": 8,
+      "pick_rate": 0.011081,
+      "role_rate": 0.0909188
+    },
+    "901": {
+      "tier": 1,
+      "rank": 5,
+      "pick_rate": 0.1144,
+      "role_rate": 0.876052
+    },
+    "50": {
+      "tier": 3,
+      "rank": 12,
+      "pick_rate": 0.0117513,
+      "role_rate": 0.216903
+    },
+    "15": {
+      "tier": 3,
+      "rank": 28,
+      "pick_rate": 0.040018,
+      "role_rate": 0.988176
+    },
+    "523": {
+      "tier": 3,
+      "rank": 29,
+      "pick_rate": 0.0416276,
+      "role_rate": 0.987369
+    },
+    "22": {
+      "tier": 1,
+      "rank": 3,
+      "pick_rate": 0.143589,
+      "role_rate": 0.924717
+    },
+    "157": {
+      "tier": 3,
+      "rank": 23,
+      "pick_rate": 0.0103892,
+      "role_rate": 0.0897009
+    },
+    "804": {
+      "tier": 4,
+      "rank": 34,
+      "pick_rate": 0.0454736,
+      "role_rate": 0.993611
+    },
+    "81": {
+      "tier": 3,
+      "rank": 17,
+      "pick_rate": 0.169818,
+      "role_rate": 0.938279
+    },
+    "498": {
+      "tier": 3,
+      "rank": 13,
+      "pick_rate": 0.0353789,
+      "role_rate": 0.99382
+    },
+    "221": {
+      "tier": 3,
+      "rank": 25,
+      "pick_rate": 0.036761,
+      "role_rate": 0.962427
+    },
+    "115": {
+      "tier": 3,
+      "rank": 19,
+      "pick_rate": 0.0185601,
+      "role_rate": 0.641554
+    },
+    "202": {
+      "tier": 2,
+      "rank": 7,
+      "pick_rate": 0.161071,
+      "role_rate": 0.976922
+    },
+    "222": {
+      "tier": 1,
+      "rank": 1,
+      "pick_rate": 0.124236,
+      "role_rate": 0.996245
+    },
+    "30": {
+      "tier": 3,
+      "rank": 15,
+      "pick_rate": 0.00692745,
+      "role_rate": 0.303697
+    },
+    "145": {
+      "tier": 3,
+      "rank": 14,
+      "pick_rate": 0.120035,
+      "role_rate": 0.965854
+    },
+    "429": {
+      "tier": 5,
+      "rank": 36,
+      "pick_rate": 0.0134555,
+      "role_rate": 0.874825
+    },
+    "51": {
+      "tier": 2,
+      "rank": 6,
+      "pick_rate": 0.183253,
+      "role_rate": 0.98181
+    },
+    "96": {
+      "tier": 3,
+      "rank": 11,
+      "pick_rate": 0.0171694,
+      "role_rate": 0.817445
+    },
+    "42": {
+      "tier": 5,
+      "rank": 37,
+      "pick_rate": 0.0143373,
+      "role_rate": 0.862417
+    },
+    "18": {
+      "tier": 3,
+      "rank": 27,
+      "pick_rate": 0.0415361,
+      "role_rate": 0.894871
+    },
+    "29": {
+      "tier": 2,
+      "rank": 10,
+      "pick_rate": 0.0493404,
+      "role_rate": 0.866707
+    },
+    "17": {
+      "tier": 4,
+      "rank": 31,
+      "pick_rate": 0.00841945,
+      "role_rate": 0.101876
+    },
+    "910": {
+      "tier": 3,
+      "rank": 30,
+      "pick_rate": 0.00574163,
+      "role_rate": 0.127373
+    }
+  },
+  "辅助": {
+    "3": {
+      "tier": 4,
+      "rank": 39,
+      "pick_rate": 0.00832673,
+      "role_rate": 0.163289
+    },
+    "267": {
+      "tier": 2,
+      "rank": 13,
+      "pick_rate": 0.0896684,
+      "role_rate": 0.998963
+    },
+    "111": {
+      "tier": 1,
+      "rank": 5,
+      "pick_rate": 0.106695,
+      "role_rate": 0.979747
+    },
+    "518": {
+      "tier": 4,
+      "rank": 36,
+      "pick_rate": 0.0183608,
+      "role_rate": 0.773481
+    },
+    "497": {
+      "tier": 3,
+      "rank": 29,
+      "pick_rate": 0.0332378,
+      "role_rate": 0.988108
+    },
+    "99": {
+      "tier": 2,
+      "rank": 14,
+      "pick_rate": 0.0807555,
+      "role_rate": 0.611203
+    },
+    "888": {
+      "tier": 4,
+      "rank": 38,
+      "pick_rate": 0.0101301,
+      "role_rate": 0.990682
+    },
+    "89": {
+      "tier": 1,
+      "rank": 4,
+      "pick_rate": 0.083216,
+      "role_rate": 0.994956
+    },
+    "526": {
+      "tier": 2,
+      "rank": 11,
+      "pick_rate": 0.0347474,
+      "role_rate": 0.992624
+    },
+    "117": {
+      "tier": 2,
+      "rank": 12,
+      "pick_rate": 0.0819326,
+      "role_rate": 0.9907
+    },
+    "7": {
+      "tier": 5,
+      "rank": 44,
+      "pick_rate": 0.00605531,
+      "role_rate": 0.130234
+    },
+    "57": {
+      "tier": 3,
+      "rank": 28,
+      "pick_rate": 0.0179354,
+      "role_rate": 0.697404
+    },
+    "800": {
+      "tier": 5,
+      "rank": 49,
+      "pick_rate": 0.0235372,
+      "role_rate": 0.318809
+    },
+    "25": {
+      "tier": 2,
+      "rank": 15,
+      "pick_rate": 0.0520365,
+      "role_rate": 0.847033
+    },
+    "902": {
+      "tier": 2,
+      "rank": 9,
+      "pick_rate": 0.0634089,
+      "role_rate": 0.998557
+    },
+    "432": {
+      "tier": 2,
+      "rank": 6,
+      "pick_rate": 0.0597948,
+      "role_rate": 0.994851
+    },
+    "161": {
+      "tier": 3,
+      "rank": 20,
+      "pick_rate": 0.0367944,
+      "role_rate": 0.616571
+    },
+    "201": {
+      "tier": 2,
+      "rank": 8,
+      "pick_rate": 0.0465296,
+      "role_rate": 0.997536
+    },
+    "63": {
+      "tier": 2,
+      "rank": 17,
+      "pick_rate": 0.0429654,
+      "role_rate": 0.42123
+    },
+    "53": {
+      "tier": 2,
+      "rank": 7,
+      "pick_rate": 0.0524584,
+      "role_rate": 0.992439
+    },
+    "78": {
+      "tier": 4,
+      "rank": 30,
+      "pick_rate": 0.0170597,
+      "role_rate": 0.504116
+    },
+    "517": {
+      "tier": 5,
+      "rank": 43,
+      "pick_rate": 0.0103127,
+      "role_rate": 0.0767736
+    },
+    "35": {
+      "tier": 4,
+      "rank": 32,
+      "pick_rate": 0.0145275,
+      "role_rate": 0.211541
+    },
+    "235": {
+      "tier": 1,
+      "rank": 3,
+      "pick_rate": 0.0737336,
+      "role_rate": 0.545889
+    },
+    "147": {
+      "tier": 1,
+      "rank": 2,
+      "pick_rate": 0.111386,
+      "role_rate": 0.88746
+    },
+    "37": {
+      "tier": 3,
+      "rank": 22,
+      "pick_rate": 0.0255028,
+      "role_rate": 0.993652
+    },
+    "16": {
+      "tier": 2,
+      "rank": 10,
+      "pick_rate": 0.0491992,
+      "role_rate": 0.982612
+    },
+    "98": {
+      "tier": 4,
+      "rank": 40,
+      "pick_rate": 0.00691864,
+      "role_rate": 0.14264
+    },
+    "50": {
+      "tier": 4,
+      "rank": 34,
+      "pick_rate": 0.0297445,
+      "role_rate": 0.533128
+    },
+    "412": {
+      "tier": 1,
+      "rank": 1,
+      "pick_rate": 0.127458,
+      "role_rate": 0.996121
+    },
+    "32": {
+      "tier": 4,
+      "rank": 33,
+      "pick_rate": 0.00533017,
+      "role_rate": 0.175392
+    },
+    "12": {
+      "tier": 3,
+      "rank": 26,
+      "pick_rate": 0.0375134,
+      "role_rate": 0.966359
+    },
+    "34": {
+      "tier": 5,
+      "rank": 47,
+      "pick_rate": 0.00733212,
+      "role_rate": 0.151064
+    },
+    "60": {
+      "tier": 4,
+      "rank": 37,
+      "pick_rate": 0.00629096,
+      "role_rate": 0.246011
+    },
+    "350": {
+      "tier": 4,
+      "rank": 35,
+      "pick_rate": 0.0478075,
+      "role_rate": 0.998549
+    },
+    "143": {
+      "tier": 3,
+      "rank": 25,
+      "pick_rate": 0.030866,
+      "role_rate": 0.740247
+    },
+    "40": {
+      "tier": 3,
+      "rank": 21,
+      "pick_rate": 0.0290503,
+      "role_rate": 0.989962
+    },
+    "101": {
+      "tier": 3,
+      "rank": 23,
+      "pick_rate": 0.0371828,
+      "role_rate": 0.37147
+    },
+    "142": {
+      "tier": 5,
+      "rank": 48,
+      "pick_rate": 0.00884058,
+      "role_rate": 0.223995
+    },
+    "26": {
+      "tier": 2,
+      "rank": 18,
+      "pick_rate": 0.0238928,
+      "role_rate": 0.87764
+    },
+    "43": {
+      "tier": 3,
+      "rank": 19,
+      "pick_rate": 0.0762243,
+      "role_rate": 0.953829
+    },
+    "164": {
+      "tier": 5,
+      "rank": 45,
+      "pick_rate": 0.00902241,
+      "role_rate": 0.269519
+    },
+    "44": {
+      "tier": 3,
+      "rank": 27,
+      "pick_rate": 0.011676,
+      "role_rate": 0.946886
+    },
+    "223": {
+      "tier": 3,
+      "rank": 24,
+      "pick_rate": 0.0279109,
+      "role_rate": 0.514007
+    },
+    "17": {
+      "tier": 5,
+      "rank": 46,
+      "pick_rate": 0.00643824,
+      "role_rate": 0.0756487
+    },
+    "555": {
+      "tier": 2,
+      "rank": 16,
+      "pick_rate": 0.0644366,
+      "role_rate": 0.9874
+    },
+    "80": {
+      "tier": 4,
+      "rank": 31,
+      "pick_rate": 0.0330622,
+      "role_rate": 0.39622
+    },
+    "9": {
+      "tier": 4,
+      "rank": 42,
+      "pick_rate": 0.00566619,
+      "role_rate": 0.184347
+    },
+    "910": {
+      "tier": 4,
+      "rank": 41,
+      "pick_rate": 0.00572183,
+      "role_rate": 0.12326
+    }
+  }
+}

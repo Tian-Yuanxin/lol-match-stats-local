@@ -101,6 +101,34 @@
 
 ---
 
+### QQ 私聊机器人（可选）`qq_bot`
+
+第一版主路径支持 **私聊机器人** 的只读问答；如果后续账号具备群能力，也兼容群里 @机器人。它会复用网页里的 LLM 工具查询本地数据库，不提供聊天内同步、绑定、删除等写操作。
+
+| 配置项 | 说明 |
+|--------|------|
+| `enabled` | 设为 `true` 后，后端启动时尝试启动 QQ Bot。 |
+| `app_id` / `app_secret` | QQ 开放平台机器人凭证。更推荐用环境变量 `QQBOT_APP_ID`、`QQBOT_APP_SECRET` 覆盖，避免写进配置文件。 |
+| `sandbox` | 测试环境开关，默认 `true`。 |
+| `user_allowlist` | 允许响应的用户 openid 列表；空数组表示允许所有能私聊机器人的用户。 |
+| `group_allowlist` | 兼容群 @ 的群 openid 列表；空数组表示不额外限制。 |
+| `context_turns` | 每个私聊或群会话保留的最近问答轮数，默认 `6`。 |
+| `reply_max_chars` | 单条回复最大长度，默认 `1500`；最多拆成 2 条，仍超出会截断。 |
+| `max_concurrent_requests` | 同时处理的群消息数，默认 `2`。 |
+
+启动后端可用：
+
+```powershell
+$env:QQBOT_ENABLED="true"
+$env:QQBOT_APP_ID="你的 AppID"
+$env:QQBOT_APP_SECRET="你的 AppSecret"
+python run.py --backend-only
+```
+
+状态检查：`http://127.0.0.1:5050/api/qq-bot/status`。该接口不会返回 `app_secret`。
+
+---
+
 ### 小结：别人电脑上最少要检查什么
 
 1. **`config/settings.json`** 是否存在且字段合法（可从 `settings.example.json` 复制改名）。  

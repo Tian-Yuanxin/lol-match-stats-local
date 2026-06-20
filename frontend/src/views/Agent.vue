@@ -5,6 +5,32 @@
       基于 DeepSeek，自动调用本地战绩工具作答。多轮对话会保留历史 tool 查询结果（刷新页面仍有效）。时间范围与顶部全局筛选一致。
     </p>
 
+    <div class="agent-tabs" role="tablist" aria-label="AI 助手视图">
+      <button
+        type="button"
+        class="agent-tab"
+        :class="{ active: activeTab === 'chat' }"
+        role="tab"
+        :aria-selected="activeTab === 'chat'"
+        @click="activeTab = 'chat'"
+      >
+        AI 助手
+      </button>
+      <button
+        type="button"
+        class="agent-tab"
+        :class="{ active: activeTab === 'qq' }"
+        role="tab"
+        :aria-selected="activeTab === 'qq'"
+        @click="activeTab = 'qq'"
+      >
+        QQ Bot 对话
+        <span v-if="qqStatus?.private_message_count" class="agent-tab-count">
+          {{ qqStatus.private_message_count }}
+        </span>
+      </button>
+    </div>
+
     <div v-if="status" class="card agent-status">
       <span v-if="status.configured" class="ok-dot" />
       <span v-else class="warn-dot" />
@@ -15,7 +41,52 @@
       <span v-else class="muted">未配置 LLM：请在 config/settings.json 填写 llm.api_key</span>
     </div>
 
-    <div class="card agent-chat">
+    <div v-if="activeTab === 'qq'" class="card qq-bot-panel">
+      <div class="qq-head">
+        <div>
+          <h2>QQ Bot 对话</h2>
+          <p class="muted qq-summary">{{ qqSummary }}</p>
+        </div>
+        <button type="button" class="agent-share-btn ghost" :disabled="qqLoading" @click="loadQqBotConversations">
+          {{ qqLoading ? '刷新中…' : '刷新' }}
+        </button>
+      </div>
+
+      <div v-if="qqErr" class="muted agent-err">{{ qqErr }}</div>
+
+      <div class="qq-body">
+        <div class="qq-list">
+          <button
+            v-for="conv in qqConversations"
+            :key="conv.id"
+            type="button"
+            class="qq-conv-btn"
+            :class="{ active: conv.id === selectedQqConversationId }"
+            @click="selectedQqConversationId = conv.id"
+          >
+            <span class="qq-conv-label">{{ conv.label || conv.id }}</span>
+            <span class="muted qq-conv-meta">
+              {{ conv.message_count || 0 }} 条 · {{ formatTime(conv.updated_at) }}
+            </span>
+          </button>
+          <div v-if="!qqConversations.length && !qqLoading" class="muted qq-empty">暂无 QQ Bot 对话</div>
+        </div>
+
+        <div class="qq-messages">
+          <AgentChatMessages
+            :messages="selectedQqMessages"
+            :loading="false"
+            :enable-copy-image="false"
+            user-label="QQ 用户"
+            assistant-label="QQ Bot"
+          >
+            <template #empty>私聊机器人后，这里会显示对话。</template>
+          </AgentChatMessages>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="activeTab === 'chat'" class="card agent-chat">
       <AgentChatMessages ref="chatRef" :messages="messages" :loading="loading">
         <template #empty>试试下方快捷问题，或直接输入。</template>
       </AgentChatMessages>
@@ -64,11 +135,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted, nextTick } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import AgentChatMessages from '../components/AgentChatMessages.vue'
 import {
   createLlmShare,
   getLlmStatus,
+  getQqBotConversations,
   postLlmChat,
   statsIncludeEphemeralFromStorage,
   statsTimeRangeFromStorage
@@ -77,6 +149,7 @@ import {
 const API_CONTEXT_KEY = 'lol_agent_api_context'
 const DISPLAY_KEY = 'lol_agent_display'
 
+const activeTab = ref('chat')
 const messages = ref([])
 /** 含 tool / tool_calls 的完整上下文，供下一轮 POST */
 const apiContext = ref([])
@@ -84,6 +157,12 @@ const input = ref('')
 const loading = ref(false)
 const err = ref('')
 const status = ref(null)
+const qqStatus = ref(null)
+const qqConversations = ref([])
+const selectedQqConversationId = ref('')
+const qqLoading = ref(false)
+const qqErr = ref('')
+let qqPollTimer = null
 const chatRef = ref(null)
 const sharing = ref(false)
 const shareTip = ref('')
@@ -97,6 +176,24 @@ const quickQuestions = [
   '战犯排行榜前5',
   '双排默契最好的两人是谁？'
 ]
+
+const selectedQqConversation = computed(() => {
+  return qqConversations.value.find((c) => c.id === selectedQqConversationId.value) || null
+})
+
+const selectedQqMessages = computed(() => {
+  const messages = selectedQqConversation.value?.messages
+  return Array.isArray(messages) ? messages : []
+})
+
+const qqSummary = computed(() => {
+  const s = qqStatus.value
+  if (!s) return '尚未读取状态'
+  const running = s.running ? '运行中' : s.enabled ? '已启用但未运行' : '未启用'
+  const eventPart = `私聊 ${s.private_message_count || 0} 条`
+  const errPart = s.last_reply_error ? ` · 回复错误：${s.last_reply_error}` : s.last_error ? ` · 启动错误：${s.last_error}` : ''
+  return `${running} · ${eventPart} · 会话 ${qqConversations.value.length} 个${errPart}`
+})
 
 function buildTimeOverride() {
   const tr = statsTimeRangeFromStorage()
@@ -257,6 +354,42 @@ function askQuick(q) {
   send()
 }
 
+function formatTime(value) {
+  if (!value) return '—'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return '—'
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+}
+
+async function loadQqBotConversations() {
+  if (qqLoading.value) return
+  qqLoading.value = true
+  qqErr.value = ''
+  try {
+    const res = await getQqBotConversations()
+    if (!res.ok) throw new Error(res.error || '读取 QQ Bot 对话失败')
+    const data = res.data || {}
+    qqStatus.value = data
+    qqConversations.value = Array.isArray(data.conversations) ? data.conversations : []
+    if (!selectedQqConversationId.value && qqConversations.value.length) {
+      selectedQqConversationId.value = qqConversations.value[0].id
+    } else if (
+      selectedQqConversationId.value &&
+      !qqConversations.value.some((c) => c.id === selectedQqConversationId.value)
+    ) {
+      selectedQqConversationId.value = qqConversations.value[0]?.id || ''
+    }
+  } catch (e) {
+    const statusCode = e?.response?.status
+    qqErr.value =
+      statusCode === 404
+        ? '后端还没有 QQ Bot 对话接口，请重启后端。'
+        : e?.response?.data?.error || e?.message || String(e)
+  } finally {
+    qqLoading.value = false
+  }
+}
+
 onMounted(async () => {
   loadSession()
   try {
@@ -265,6 +398,12 @@ onMounted(async () => {
   } catch {
     status.value = { configured: false }
   }
+  await loadQqBotConversations()
+  qqPollTimer = window.setInterval(loadQqBotConversations, 5000)
+})
+
+onBeforeUnmount(() => {
+  if (qqPollTimer) window.clearInterval(qqPollTimer)
 })
 </script>
 
@@ -275,6 +414,39 @@ onMounted(async () => {
   gap: 8px;
   font-size: 13px;
   padding: 10px 14px;
+}
+.agent-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.agent-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--muted);
+}
+.agent-tab.active {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--text);
+}
+.agent-tab-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(200, 155, 60, 0.18);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
 }
 .ok-dot,
 .warn-dot {
@@ -294,6 +466,73 @@ onMounted(async () => {
   flex-direction: column;
   gap: 12px;
   min-height: 420px;
+}
+.qq-bot-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.qq-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.qq-head h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+.qq-summary {
+  margin: 0;
+  font-size: 12px;
+}
+.qq-body {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: 12px;
+}
+.qq-list {
+  min-height: 180px;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+.qq-conv-btn {
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+}
+.qq-conv-btn.active {
+  border-color: rgba(200, 155, 60, 0.7);
+  background: rgba(200, 155, 60, 0.12);
+}
+.qq-conv-label,
+.qq-conv-meta {
+  display: block;
+}
+.qq-conv-label {
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+.qq-conv-meta {
+  font-size: 11px;
+}
+.qq-empty {
+  padding: 24px 8px;
+  text-align: center;
+  font-size: 12px;
+}
+.qq-messages {
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
 }
 .agent-share-row {
   display: flex;
@@ -343,5 +582,13 @@ onMounted(async () => {
 }
 .agent-err {
   color: #e88;
+}
+@media (max-width: 760px) {
+  .qq-body {
+    grid-template-columns: 1fr;
+  }
+  .qq-list {
+    max-height: 180px;
+  }
 }
 </style>

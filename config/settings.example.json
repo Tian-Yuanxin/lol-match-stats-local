@@ -38,5 +38,16 @@
     "timeout_seconds": 180,
     "max_retries": 4,
     "proxy": ""
+  },
+  "qq_bot": {
+    "enabled": false,
+    "app_id": "",
+    "app_secret": "",
+    "sandbox": true,
+    "user_allowlist": [],
+    "group_allowlist": [],
+    "context_turns": 6,
+    "reply_max_chars": 1500,
+    "max_concurrent_requests": 2
   }
 }

@@ -10,7 +10,7 @@
       class="agent-msg"
       :class="m.role"
     >
-      <div class="agent-role">{{ m.role === 'user' ? '你' : '助手' }}</div>
+      <div class="agent-role">{{ m.role === 'user' ? userLabel : assistantLabel }}</div>
       <template v-if="m.role === 'assistant'">
         <div class="agent-assistant-wrap">
           <div :ref="(el) => setCaptureRef(i, el)" class="agent-capture-card">
@@ -52,7 +52,9 @@ import { copyElementAsImage } from '../utils/copyAsImage'
 const props = defineProps({
   messages: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
-  enableCopyImage: { type: Boolean, default: true }
+  enableCopyImage: { type: Boolean, default: true },
+  userLabel: { type: String, default: '你' },
+  assistantLabel: { type: String, default: '助手' }
 })
 
 const scrollEl = ref(null)

@@ -19,6 +19,16 @@
       </p>
       <p v-else class="muted hint">当前：<strong>永久入库</strong></p>
 
+      <label>同步模式</label>
+      <select v-model="syncMode">
+        <option value="lcu">LCU/客户端（现有方式）</option>
+        <option value="puuid">PUUID 直连（不需要客户端）</option>
+      </select>
+      <p v-if="syncMode === 'puuid'" class="muted hint">
+        PUUID 直连需要已绑定玩家的 PUUID/SGP 区服；配置 sgp.entitlement_token 或 sgp.league_session_token 后不需要客户端。
+        未配置 token 时，会尝试从已登录客户端临时获取 token。
+      </p>
+
       <label><input v-model="partyOnly" type="checkbox" /> 仅导入开黑局（同队绑定好友 ≥2）</label>
       <label class="mode-toggle">
         <input v-model="olderOnly" type="checkbox" />
@@ -82,6 +92,7 @@ const riotId = ref('')
 const maxGames = ref(null)
 const partyOnly = ref(true)
 const olderOnly = ref(false)
+const syncMode = ref('lcu')
 const startIndex = ref(null)
 const loading = ref(false)
 const clearLoading = ref(false)
@@ -108,7 +119,7 @@ async function runImport() {
   loading.value = true
   result.value = null
   try {
-    const body = { party_only: partyOnly.value, older_only: olderOnly.value }
+    const body = { party_only: partyOnly.value, older_only: olderOnly.value, sync_mode: syncMode.value }
     const rid = riotId.value.trim()
     if (rid) body.riot_id = rid
     if (maxGames.value) body.max_games = maxGames.value

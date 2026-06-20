@@ -26,6 +26,7 @@
       <RouterLink to="/rankings">排行榜</RouterLink>
       <RouterLink to="/heroes">英雄分析</RouterLink>
       <RouterLink to="/lanes">峡谷分路</RouterLink>
+      <RouterLink to="/random-draft">随机开黑</RouterLink>
       <RouterLink to="/party">开黑组合</RouterLink>
       <RouterLink to="/battles">战绩列表</RouterLink>
       <RouterLink to="/fun">整活</RouterLink>

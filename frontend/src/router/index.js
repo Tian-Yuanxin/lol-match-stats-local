@@ -9,6 +9,7 @@ import Party from '../views/Party.vue'
 import Battles from '../views/Battles.vue'
 import Fun from '../views/Fun.vue'
 import Lanes from '../views/Lanes.vue'
+import RandomDraft from '../views/RandomDraft.vue'
 import Agent from '../views/Agent.vue'
 import ShareView from '../views/ShareView.vue'
 
@@ -22,6 +23,7 @@ export default createRouter({
     { path: '/rankings', name: 'rankings', component: Rankings },
     { path: '/heroes', name: 'heroes', component: Heroes },
     { path: '/lanes', name: 'lanes', component: Lanes },
+    { path: '/random-draft', name: 'random-draft', component: RandomDraft },
     { path: '/party', name: 'party', component: Party },
     { path: '/battles', name: 'battles', component: Battles },
     { path: '/fun', name: 'fun', component: Fun },

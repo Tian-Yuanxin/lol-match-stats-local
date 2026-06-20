@@ -190,6 +190,31 @@ export async function lanePerformance(extra = {}) {
   return data
 }
 
+export async function getRandomDraftConfig() {
+  const { data } = await http.get('/random-draft/config')
+  return data
+}
+
+export async function saveRandomDraftConfig(config) {
+  const { data } = await http.put('/random-draft/config', { config })
+  return data
+}
+
+export async function getRandomDraftPools(extra = {}) {
+  const { data } = await http.get('/random-draft/pools', { params: extra })
+  return data
+}
+
+export async function refreshRandomDraftPoolsFromOpgg(body = {}) {
+  const { data } = await http.post('/random-draft/pools/opgg-refresh', body || {})
+  return data
+}
+
+export async function rollRandomDraft(body) {
+  const { data } = await http.post('/random-draft/roll', body || {})
+  return data
+}
+
 /** @param {number|{game_name?:string,tag_line?:string,riot_id?:string}} query */
 export async function userHeroes(query, minGames, extra = {}) {
   const params = { min_games: minGames, ...extra }
@@ -349,6 +374,18 @@ export async function funComebackStatus() {
 /** LLM 配置状态（不含密钥） */
 export async function getLlmStatus() {
   const { data } = await http.get('/llm/status')
+  return data
+}
+
+/** QQ Bot 状态（不含密钥） */
+export async function getQqBotStatus() {
+  const { data } = await http.get('/qq-bot/status')
+  return data
+}
+
+/** QQ Bot 内存对话快照（只读，不含密钥） */
+export async function getQqBotConversations() {
+  const { data } = await http.get('/qq-bot/conversations')
   return data
 }
 

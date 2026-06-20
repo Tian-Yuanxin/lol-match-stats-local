@@ -510,7 +510,6 @@ def _resolve_sgp_match_history(
     区服 ID：默认从 LCU 进程命令行解析（sgp_server_id_from_lcu），否则 default_sgp_server_id。
     """
     sgp_cfg = settings.get("sgp") or {}
-    table = load_league_servers_table(settings)
     sid = ""
     if sgp_cfg.get("auto_sgp_server_from_lcu", True):
         sid = (connection_meta.get("sgp_server_id_from_lcu") or "").strip().upper()
@@ -518,6 +517,16 @@ def _resolve_sgp_match_history(
         sid = (sgp_cfg.get("default_sgp_server_id") or "").strip().upper()
     if not sid:
         return "", ""
+    return _resolve_sgp_match_history_by_server_id(settings, sid)
+
+
+def _resolve_sgp_match_history_by_server_id(settings: dict, sgp_server_id: str) -> tuple[str, str]:
+    """按明确区服 ID 解析 matchHistory；settings.sgp.servers 可覆盖表数据。"""
+    sgp_cfg = settings.get("sgp") or {}
+    sid = (sgp_server_id or "").strip().upper()
+    if not sid:
+        return "", ""
+    table = load_league_servers_table(settings)
     base = match_history_base_from_table(table, sid)
     # 允许仅用 settings 覆盖 match_history_base 而不在 JSON 里出现该 ID
     if not base:
@@ -531,8 +540,16 @@ def _resolve_sgp_match_history(
     return base, sid
 
 
+def _manual_sgp_token(sgp_cfg: dict) -> str:
+    for key in ("entitlement_token", "league_session_token"):
+        val = (sgp_cfg.get(key) or "").strip()
+        if val:
+            return val
+    return ""
+
+
 def _sgp_entitlement_token(sgp_cfg: dict, lcu: LcuClient) -> str:
-    manual = (sgp_cfg.get("entitlement_token") or "").strip()
+    manual = _manual_sgp_token(sgp_cfg)
     if manual:
         return manual
     if not sgp_cfg.get("auto_entitlement_from_lcu", True):
@@ -542,6 +559,15 @@ def _sgp_entitlement_token(sgp_cfg: dict, lcu: LcuClient) -> str:
         return (data.get("accessToken") or "").strip()
     except Exception:
         return ""
+
+
+def _new_lcu_client_from_settings(settings: dict) -> LcuClient:
+    lcu_cfg = settings.get("lcu") or {}
+    return LcuClient(
+        lockfile_path=lcu_cfg.get("lockfile_path") or None,
+        timeout=float(lcu_cfg.get("timeout_seconds") or 15),
+        verify_ssl=bool(lcu_cfg.get("verify_ssl")),
+    )
 
 
 def _resolve_game_full_for_ingest(
@@ -796,12 +822,46 @@ def _sync_result_hints(
     return hints
 
 
+def _empty_sync_failure(
+    *,
+    target_puuid: str,
+    party_only: bool,
+    cache_sync: bool,
+    match_history_source: str,
+    sync_mode: str,
+    error: str,
+    resolved_sgp_server_id: str | None = None,
+) -> dict[str, Any]:
+    res: dict[str, Any] = {
+        "ok": False,
+        "sync_mode": sync_mode,
+        "match_history_source": match_history_source,
+        "target_puuid": target_puuid,
+        "party_only": party_only,
+        "cache_sync": cache_sync,
+        "error": error,
+        "imported_battles": 0,
+        "merged_detail_into_existing_battle": 0,
+        "scanned_games": 0,
+        "skipped_not_party": 0,
+        "skipped_already_have_detail": 0,
+        "skipped_or_duplicate": 0,
+        "pagination_duplicate_stop": False,
+        "unique_match_ids_seen": 0,
+        "explain": "",
+        "errors": [],
+    }
+    if resolved_sgp_server_id:
+        res["resolved_sgp_server_id"] = resolved_sgp_server_id
+    return res
+
+
 def _sync_user_matches_sgp(
     db_path,
     target_puuid: str,
     *,
     party_only: bool,
-    lcu_client: LcuClient,
+    lcu_client: LcuClient | None,
     cmap: dict[int, str],
     sync_cfg: dict[str, Any],
     cap: int,
@@ -815,6 +875,8 @@ def _sync_user_matches_sgp(
     older_only: bool = False,
     stop_on_known_page: bool = True,
     start_offset_source: str | None = None,
+    sync_mode: str = "lcu",
+    token_source: str = "",
 ) -> dict[str, Any]:
     """SGP SUMMARY 分页；详情优先用 SUMMARY 内嵌 json（LeagueAkari mapSgpGameSummaryToLcu0Format），缺省时 LCU get_game。"""
     chunk = min(max(int(sgp_cfg.get("page_count") or sync_cfg.get("page_size") or 100), 10), 200)
@@ -970,6 +1032,8 @@ def _sync_user_matches_sgp(
     return {
         "ok": len(errors) == 0,
         "sync_incomplete": bool(errors),
+        "sync_mode": sync_mode,
+        "token_source": token_source,
         "match_history_source": "sgp",
         "resolved_sgp_server_id": sgp_server_id,
         "target_puuid": target_puuid,
@@ -1008,6 +1072,7 @@ def sync_user_matches(
     older_only: bool = False,
     start_index: int | None = None,
     stop_on_known_page: bool | None = None,
+    sync_mode: str = "lcu",
 ) -> dict[str, Any]:
     """
     同步指定 puuid 的战绩。
@@ -1017,8 +1082,24 @@ def sync_user_matches(
     party_only=False：入库该账号出现在战绩列表中的全部对局。
     cache_sync=True：本会话内新入库的对局均为 ephemeral（不参与统计，退出后端清理）。
     older_only=True：跳过已入库的近期页（整页已有本人明细时不请求详情）；非开黑模式会用已入库局数作为 startIndex/begIndex 起点。
+    sync_mode="puuid"：不连接 LCU，仅使用已绑定 puuid + SGP 区服 + settings 中的手动 token。
     """
     sync_cfg = settings.get("sync") or {}
+    sync_mode_norm = (sync_mode or "lcu").strip().lower()
+    if sync_mode_norm in {"client", "lcu_client"}:
+        sync_mode_norm = "lcu"
+    if sync_mode_norm in {"direct", "sgp", "puuid_sgp"}:
+        sync_mode_norm = "puuid"
+    if sync_mode_norm not in {"lcu", "puuid"}:
+        return _empty_sync_failure(
+            target_puuid=target_puuid,
+            party_only=party_only,
+            cache_sync=cache_sync,
+            match_history_source="unknown",
+            sync_mode=sync_mode_norm,
+            error="sync_mode 仅支持 lcu 或 puuid。",
+        )
+
     if stop_on_known_page is None:
         stop_on_known_page = bool(sync_cfg.get("stop_on_known_page", True))
     else:
@@ -1037,30 +1118,36 @@ def sync_user_matches(
     party_min = int(sync_cfg.get("party_min_bound_players") or 2)
     cap = max_games if max_games is not None else int(sync_cfg.get("max_games_per_sync") or 500)
 
-    lcu_cfg = settings.get("lcu") or {}
-    client = LcuClient(
-        lockfile_path=lcu_cfg.get("lockfile_path") or None,
-        timeout=float(lcu_cfg.get("timeout_seconds") or 15),
-        verify_ssl=bool(lcu_cfg.get("verify_ssl")),
-    )
+    sgp_cfg = settings.get("sgp") or {}
+    if sync_mode_norm == "puuid" and not sgp_cfg.get("enabled"):
+        return _empty_sync_failure(
+            target_puuid=target_puuid,
+            party_only=party_only,
+            cache_sync=cache_sync,
+            match_history_source="sgp",
+            sync_mode=sync_mode_norm,
+            error="PUUID 直连同步需要先启用 settings.sgp.enabled。",
+        )
+
+    client: LcuClient | None = None
+    if sync_mode_norm == "lcu":
+        client = _new_lcu_client_from_settings(settings)
 
     champ_dir = database_abs_path(settings).parent
     cmap = load_or_fetch_champion_map(champ_dir)
     load_or_fetch_icon_key_map(champ_dir)
 
-    sgp_cfg = settings.get("sgp") or {}
     if sgp_cfg.get("enabled"):
         mh_base = ""
         sgp_sid = ""
         with get_conn(db_path) as _conn:
             user_shard = get_user_sgp_server_id(_conn, target_puuid)
         if user_shard:
-            _table = load_league_servers_table(settings)
-            mh_base = match_history_base_from_table(_table, user_shard)
-            sgp_sid = user_shard
+            mh_base, sgp_sid = _resolve_sgp_match_history_by_server_id(settings, user_shard)
             if not mh_base:
                 return {
                     "ok": False,
+                    "sync_mode": sync_mode_norm,
                     "match_history_source": "sgp",
                     "target_puuid": target_puuid,
                     "party_only": party_only,
@@ -1080,33 +1167,35 @@ def sync_user_matches(
                     "explain": "",
                     "errors": [],
                 }
+        elif sync_mode_norm == "puuid":
+            mh_base, sgp_sid = _resolve_sgp_match_history_by_server_id(
+                settings, sgp_cfg.get("default_sgp_server_id") or ""
+            )
         else:
-            mh_base, sgp_sid = _resolve_sgp_match_history(settings, client.connection_meta)
+            mh_base, sgp_sid = _resolve_sgp_match_history(settings, client.connection_meta if client else {})
         if not sgp_sid:
-            return {
-                "ok": False,
-                "match_history_source": "sgp",
-                "target_puuid": target_puuid,
-                "party_only": party_only,
-                "error": (
+            msg = (
+                "PUUID 直连同步未解析到区服 ID。请给该玩家绑定 sgp_server_id，"
+                "或在 settings.json 设置 sgp.default_sgp_server_id（例如 TENCENT_CQ100）。"
+                if sync_mode_norm == "puuid"
+                else (
                     "SGP 已启用但未解析到区服 ID。"
                     "请用进程方式连接 LCU（可解析 LeagueClientUx 命令行的 --region / --rso_platform_id），"
                     "或在 settings.json 设置 sgp.default_sgp_server_id（例如 TENCENT_CQ100）。"
-                ),
-                "imported_battles": 0,
-                "merged_detail_into_existing_battle": 0,
-                "scanned_games": 0,
-                "skipped_not_party": 0,
-                "skipped_already_have_detail": 0,
-                "skipped_or_duplicate": 0,
-                "pagination_duplicate_stop": False,
-                "unique_match_ids_seen": 0,
-                "explain": "",
-                "errors": [],
-            }
+                )
+            )
+            return _empty_sync_failure(
+                target_puuid=target_puuid,
+                party_only=party_only,
+                cache_sync=cache_sync,
+                match_history_source="sgp",
+                sync_mode=sync_mode_norm,
+                error=msg,
+            )
         if not mh_base:
             return {
                 "ok": False,
+                "sync_mode": sync_mode_norm,
                 "match_history_source": "sgp",
                 "target_puuid": target_puuid,
                 "party_only": party_only,
@@ -1126,31 +1215,44 @@ def sync_user_matches(
                 "explain": "",
                 "errors": [],
             }
-        token = _sgp_entitlement_token(sgp_cfg, client)
+        token_source = ""
+        token = _manual_sgp_token(sgp_cfg)
+        if token:
+            token_source = "manual"
+        elif sync_mode_norm == "puuid" and sgp_cfg.get("auto_entitlement_from_lcu", True):
+            try:
+                token_client = _new_lcu_client_from_settings(settings)
+                token = _sgp_entitlement_token(sgp_cfg, token_client)
+                if token:
+                    token_source = "lcu"
+            except Exception:
+                token = ""
+        elif sync_mode_norm == "lcu":
+            token = _sgp_entitlement_token(sgp_cfg, client)
+            if token:
+                token_source = "lcu"
         if not token:
-            return {
-                "ok": False,
-                "match_history_source": "sgp",
-                "target_puuid": target_puuid,
-                "party_only": party_only,
-                "resolved_sgp_server_id": sgp_sid,
-                "error": (
+            msg = (
+                "PUUID 直连同步未获取到 SGP token。请在 settings.json 填写 sgp.entitlement_token "
+                "或 sgp.league_session_token；如果允许临时从客户端取 token，请保持客户端已登录并启用 "
+                "sgp.auto_entitlement_from_lcu。"
+                if sync_mode_norm == "puuid"
+                else (
                     "SGP 已启用但未获取到 entitlement token。"
                     "请在 settings.json 填写 sgp.entitlement_token，"
                     "或保持客户端已登录并启用 auto_entitlement_from_lcu（默认 true），"
                     "并确保 LCU /entitlements/v1/token 可访问。"
-                ),
-                "imported_battles": 0,
-                "merged_detail_into_existing_battle": 0,
-                "scanned_games": 0,
-                "skipped_not_party": 0,
-                "skipped_already_have_detail": 0,
-                "skipped_or_duplicate": 0,
-                "pagination_duplicate_stop": False,
-                "unique_match_ids_seen": 0,
-                "explain": "",
-                "errors": [],
-            }
+                )
+            )
+            return _empty_sync_failure(
+                target_puuid=target_puuid,
+                party_only=party_only,
+                cache_sync=cache_sync,
+                match_history_source="sgp",
+                sync_mode=sync_mode_norm,
+                error=msg,
+                resolved_sgp_server_id=sgp_sid,
+            )
         return _sync_user_matches_sgp(
             db_path,
             target_puuid,
@@ -1169,6 +1271,8 @@ def sync_user_matches(
             older_only=older_only,
             stop_on_known_page=stop_on_known_page,
             start_offset_source=start_offset_source,
+            sync_mode=sync_mode_norm,
+            token_source=token_source,
         )
 
     imported = 0
@@ -1306,6 +1410,7 @@ def sync_user_matches(
     return {
         "ok": len(errors) == 0,
         "sync_incomplete": bool(errors),
+        "sync_mode": sync_mode_norm,
         "match_history_source": "lcu",
         "target_puuid": target_puuid,
         "party_only": party_only,

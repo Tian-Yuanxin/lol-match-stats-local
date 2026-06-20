@@ -21,8 +21,10 @@ from flask_cors import CORS
 import analysis
 import fun_analysis
 import game_modes
+import random_draft
 from llm_chat import LlmUpstreamError, llm_status_dict, run_llm_chat_turns
 from llm_tools import TOOL_DEFINITIONS, flask_test_client_getter
+from qq_bot import qq_bot_conversations, qq_bot_status, start_qq_bot_background
 from champions import (
     communitydragon_champion_icon_url,
     ddragon_champion_icon_url,
@@ -205,11 +207,13 @@ def _match_sync_kwargs(payload: dict) -> dict[str, Any]:
     else:
         stop_on_known_page = bool(stop_on_known_page)
     start_index = payload.get("start_index")
+    sync_mode = str(payload.get("sync_mode") or payload.get("syncMode") or "lcu").strip()
     return {
         "party_only": party_only,
         "older_only": bool(payload.get("older_only", False)),
         "start_index": int(start_index) if start_index is not None else None,
         "stop_on_known_page": stop_on_known_page,
+        "sync_mode": sync_mode,
     }
 
 
@@ -235,6 +239,41 @@ def _include_ephemeral_query() -> bool:
     if v is None:
         return False
     return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _bool_query_arg(name: str, default: bool) -> bool:
+    v = request.args.get(name)
+    if v is None:
+        return default
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _bool_payload_arg(payload: dict[str, Any], name: str, default: bool) -> bool:
+    if name not in payload:
+        return default
+    v = payload.get(name)
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _time_filter_kwargs_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    def _parse(*keys: str) -> int | None:
+        for k in keys:
+            v = payload.get(k)
+            if v is None or str(v).strip() == "":
+                continue
+            try:
+                return int(float(str(v).strip()))
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    lo = _parse("game_creation_from", "time_from")
+    hi = _parse("game_creation_to", "time_to")
+    if lo is not None and hi is not None and lo > hi:
+        lo, hi = hi, lo
+    return {"game_creation_from": lo, "game_creation_to": hi}
 
 
 def _lcu_info_html_page(payload: dict | None, error: str | None, http_status: int = 200) -> Response:
@@ -1223,6 +1262,102 @@ def api_lane_performance():
     return ok(data)
 
 
+@app.get("/api/random-draft/config")
+def api_random_draft_config():
+    """随机开黑：自定义添加 / ban 配置与全英雄选项。"""
+    champion_names = random_draft.load_champion_names(DB_PATH.parent)
+    return ok(
+        {
+            "lanes": list(random_draft.SR_CANONICAL_LANES),
+            "config": random_draft.load_custom_config(),
+            "all_champions": random_draft.all_champions(champion_names),
+        }
+    )
+
+
+@app.put("/api/random-draft/config")
+def api_random_draft_save_config():
+    payload = request.get_json(silent=True) or {}
+    saved = random_draft.save_custom_config(payload.get("config") if isinstance(payload.get("config"), dict) else payload)
+    return ok({"config": saved})
+
+
+@app.get("/api/random-draft/pools")
+def api_random_draft_pools():
+    source = request.args.get("source") or "static"
+    champion_names = random_draft.load_champion_names(DB_PATH.parent)
+    pools = random_draft.build_lane_pools(
+        DB_PATH,
+        source=source,
+        champion_names=champion_names,
+        custom_config=random_draft.load_custom_config(),
+        include_custom_additions=_bool_query_arg("include_custom_additions", True),
+        include_custom_bans=_bool_query_arg("include_custom_bans", True),
+        include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    return ok(
+        {
+            "source": source,
+            "lanes": list(random_draft.SR_CANONICAL_LANES),
+            "pools": pools,
+            "pool_sizes": {lane: len(pools.get(lane, [])) for lane in random_draft.SR_CANONICAL_LANES},
+        }
+    )
+
+
+@app.post("/api/random-draft/pools/opgg-refresh")
+def api_random_draft_opgg_refresh():
+    payload = request.get_json(silent=True) or {}
+    try:
+        min_pick_rate = float(payload.get("min_pick_rate", 0.0005))
+        min_role_rate = float(payload.get("min_role_rate", 0.10))
+    except (TypeError, ValueError):
+        return fail("min_pick_rate / min_role_rate 须为数字", code="validation")
+    if min_pick_rate < 0 or min_role_rate < 0:
+        return fail("min_pick_rate / min_role_rate 不能为负数", code="validation")
+    try:
+        data = random_draft.update_static_lane_pools_from_opgg(
+            region=str(payload.get("region") or "global"),
+            mode=str(payload.get("mode") or "ranked"),
+            tier=str(payload.get("tier") or "platinum_plus"),
+            version=str(payload.get("version")).strip() if payload.get("version") else None,
+            min_pick_rate=min_pick_rate,
+            min_role_rate=min_role_rate,
+        )
+    except Exception as e:
+        logger.warning("OPGG random draft pool refresh failed: %s", e)
+        return fail(f"OPGG 更新失败: {e}", code="opgg_refresh", status=502)
+    return ok(data)
+
+
+@app.post("/api/random-draft/roll")
+def api_random_draft_roll():
+    payload = request.get_json(silent=True) or {}
+    raw_user_ids = payload.get("user_ids") or []
+    if raw_user_ids and not isinstance(raw_user_ids, list):
+        return fail("user_ids 须为数组", code="validation")
+    try:
+        user_ids = [int(x) for x in raw_user_ids]
+        pick_count = int(payload.get("pick_count") or 3)
+        data = random_draft.roll_random_draft(
+            DB_PATH,
+            source=str(payload.get("source") or "static"),
+            player_ids=user_ids,
+            pick_count=pick_count,
+            champion_names=random_draft.load_champion_names(DB_PATH.parent),
+            custom_config=random_draft.load_custom_config(),
+            include_custom_additions=_bool_payload_arg(payload, "include_custom_additions", True),
+            include_custom_bans=_bool_payload_arg(payload, "include_custom_bans", True),
+            include_ephemeral=_bool_payload_arg(payload, "include_ephemeral", False),
+            draft_mode=str(payload.get("draft_mode") or "random"),
+            **_time_filter_kwargs_from_payload(payload),
+        )
+    except ValueError as e:
+        return fail(str(e), code="validation")
+    return ok(data)
+
+
 @app.get("/api/users/<int:user_id>/heroes")
 def api_user_heroes(user_id: int):
     min_games = int(request.args.get("min_games") or 3)
@@ -1724,6 +1859,18 @@ def api_llm_status():
     return ok(llm_status_dict())
 
 
+@app.get("/api/qq-bot/status")
+def api_qq_bot_status():
+    """QQ Bot 启用/运行状态（不返回 AppSecret）。"""
+    return ok(qq_bot_status(SETTINGS))
+
+
+@app.get("/api/qq-bot/conversations")
+def api_qq_bot_conversations():
+    """QQ Bot 内存会话快照（只读，不返回密钥）。"""
+    return ok(qq_bot_conversations(SETTINGS))
+
+
 @app.get("/api/llm/tools")
 def api_llm_tools():
     """
@@ -1905,8 +2052,17 @@ if __name__ == "__main__":
     host = (os.environ.get("FLASK_HOST") or "127.0.0.1").strip() or "127.0.0.1"
     debug = os.environ.get("FLASK_DEBUG", "true").lower() in ("1", "true", "yes")
     use_reloader = os.environ.get("FLASK_USE_RELOADER", "true").lower() in ("1", "true", "yes")
+    reloader_parent = use_reloader and debug and os.environ.get("WERKZEUG_RUN_MAIN") != "true"
     logger.info("Flask 监听 http://%s:%s （Windows 勿用 5000，易被系统占用）", host, port)
     if host == "0.0.0.0":
         logger.info("已向所有网卡开放；同步仍依赖本机 LCU，勿在无防护情况下把该端口暴露到公网。")
+    if not reloader_parent:
+        status = start_qq_bot_background(app, SETTINGS)
+        if status.get("enabled"):
+            logger.info(
+                "QQ Bot 状态：configured=%s running=%s last_error=%s",
+                status.get("configured"),
+                status.get("running"),
+                status.get("last_error") or "",
+            )
     app.run(host=host, port=port, debug=debug, use_reloader=use_reloader and debug)
-
