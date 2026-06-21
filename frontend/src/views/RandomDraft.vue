@@ -476,7 +476,7 @@ onMounted(load)
 .draft-toolbar label {
   display: grid;
   gap: 6px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   font-size: 13px;
 }
 
@@ -498,6 +498,13 @@ onMounted(load)
 
 .ghost-btn {
   background: transparent;
+  color: var(--accent, #0071e3);
+  border-color: rgba(0, 113, 227, 0.2);
+}
+
+.ghost-btn:hover:not(:disabled) {
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
+  color: var(--accent, #0071e3);
 }
 
 .msg-line {
@@ -537,9 +544,10 @@ onMounted(load)
   gap: 8px;
   min-height: 38px;
   padding: 8px 10px;
-  border: 1px solid var(--border, #2d3a4d);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.66);
 }
 
 .draft-grid {
@@ -569,8 +577,8 @@ onMounted(load)
   padding: 4px 8px;
   border-radius: 8px;
   text-align: center;
-  background: rgba(200, 155, 60, 0.14);
-  color: var(--accent, #c89b3c);
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
+  color: var(--accent, #0071e3);
   font-weight: 700;
   font-size: 13px;
 }
@@ -597,10 +605,10 @@ onMounted(load)
   flex: 0 0 auto;
   min-width: 28px;
   padding: 2px 6px;
-  border: 1px solid rgba(200, 155, 60, 0.55);
+  border: 1px solid rgba(0, 113, 227, 0.24);
   border-radius: 6px;
-  background: rgba(200, 155, 60, 0.14);
-  color: var(--accent, #c89b3c);
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
+  color: var(--accent, #0071e3);
   font-size: 12px;
   font-weight: 700;
   line-height: 1.2;
@@ -640,7 +648,7 @@ onMounted(load)
   display: grid;
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid var(--border, #2d3a4d);
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.1));
 }
 
 .rule-tags {
@@ -657,8 +665,16 @@ onMounted(load)
   gap: 6px;
   max-width: 180px;
   padding: 4px 8px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.64);
   border-radius: 8px;
+  color: var(--text, #1d1d1f);
+  font-weight: 600;
+}
+
+.rule-tag:hover:not(:disabled) {
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
+  color: var(--text, #1d1d1f);
 }
 
 .rule-tag.banned {
@@ -672,7 +688,7 @@ onMounted(load)
 }
 
 .remove-mark {
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
 }
 
 .pool-champion-grid {
@@ -690,9 +706,10 @@ onMounted(load)
   width: 132px;
   min-height: 34px;
   padding: 2px 6px 2px 2px;
-  border: 1px solid var(--border, #2d3a4d);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.66);
   min-width: 0;
 }
 

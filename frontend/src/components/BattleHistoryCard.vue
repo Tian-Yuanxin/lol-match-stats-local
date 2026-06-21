@@ -545,25 +545,97 @@ function perkRowIds(st) {
 
 <style scoped>
 .mhc {
-  border-radius: 12px;
-  border: 1px solid var(--border, #2d3a4d);
+  --tone-strip: rgba(100, 116, 139, 0.36);
+  --tone-rim: rgba(100, 116, 139, 0.14);
+  --scroll-card-shadow-alpha: 0.14;
+  --scroll-reveal-sheen-opacity: 0.74;
+  --scroll-reveal-sheen-position: 0% 0%;
+  --scroll-reveal-lens-position: 28% 14%;
+  position: relative;
+  isolation: isolate;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.68));
+  border-left: 4px solid var(--tone-strip);
   margin-bottom: 12px;
   overflow: hidden;
-  background: rgba(26, 35, 50, 0.92);
+  background:
+    linear-gradient(148deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.28) 45%, rgba(238, 248, 252, 0.56) 78%, rgba(255, 255, 255, 0.68)),
+    linear-gradient(34deg, var(--tone-rim), rgba(255, 255, 255, 0) 38%, rgba(166, 132, 55, 0.08));
+  box-shadow:
+    inset 4px 0 0 var(--tone-strip),
+    0 20px 52px rgba(38, 48, 64, var(--scroll-card-shadow-alpha)),
+    0 0 0 1px rgba(31, 47, 69, 0.1),
+    var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9));
+  backdrop-filter: blur(38px) saturate(1.72) contrast(1.06) brightness(1.03);
+  -webkit-backdrop-filter: blur(38px) saturate(1.72) contrast(1.06) brightness(1.03);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms ease;
+}
+
+.mhc::before,
+.mhc::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 0;
+}
+
+.mhc::before {
+  background:
+    radial-gradient(120% 150% at var(--scroll-reveal-lens-position), rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.16) 24%, rgba(255, 255, 255, 0) 48%),
+    linear-gradient(112deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.08) 22%, rgba(255, 255, 255, 0) 34%),
+    linear-gradient(286deg, rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, 0.42) 50%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(34deg, var(--tone-rim), rgba(255, 255, 255, 0) 34%, rgba(255, 255, 255, 0.2));
+  mix-blend-mode: screen;
+  opacity: var(--scroll-reveal-sheen-opacity);
+  background-position: var(--scroll-reveal-sheen-position);
+  background-size: 145% 145%;
+}
+
+.mhc::after {
+  inset: 1px;
+  background:
+    radial-gradient(92% 160% at var(--scroll-reveal-lens-position), rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(144deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 34%),
+    linear-gradient(324deg, rgba(63, 127, 168, 0.06), rgba(255, 255, 255, 0) 42%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.48),
+    inset 0 18px 30px rgba(255, 255, 255, 0.22),
+    inset 0 -18px 28px rgba(63, 127, 168, 0.07);
+}
+
+.mhc > * {
+  position: relative;
+  z-index: 1;
+}
+
+.mhc:hover {
+  border-color: rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 4px 0 0 var(--tone-strip),
+    0 24px 64px rgba(38, 48, 64, 0.18),
+    0 0 0 1px var(--tone-rim),
+    var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9));
+  transform: translateY(-1px);
 }
 
 .mhc-win {
-  border-left: 4px solid #3b82f6;
-  box-shadow: inset 4px 0 0 rgba(59, 130, 246, 0.25);
+  --tone-strip: rgba(59, 130, 246, 0.58);
+  --tone-rim: rgba(59, 130, 246, 0.18);
 }
 
 .mhc-loss {
-  border-left: 4px solid #b4534a;
-  box-shadow: inset 4px 0 0 rgba(180, 83, 74, 0.35);
+  --tone-strip: rgba(215, 0, 21, 0.46);
+  --tone-rim: rgba(215, 0, 21, 0.13);
 }
 
 .mhc-neutral {
-  border-left: 4px solid #64748b;
+  --tone-strip: rgba(100, 116, 139, 0.4);
+  --tone-rim: rgba(100, 116, 139, 0.14);
 }
 
 .mhc-row {
@@ -615,7 +687,7 @@ function perkRowIds(st) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #121820;
+  background: var(--surface-muted, #f5f5f7);
   border-radius: 8px;
 }
 
@@ -641,9 +713,9 @@ function perkRowIds(st) {
   font-weight: 600;
   vertical-align: middle;
   border-radius: 999px;
-  background: rgba(251, 191, 36, 0.2);
-  color: #fbbf24;
-  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(191, 106, 2, 0.1);
+  color: var(--warning, #bf6a02);
+  border: 1px solid rgba(191, 106, 2, 0.24);
 }
 
 .mhc-sub {
@@ -664,11 +736,11 @@ function perkRowIds(st) {
 }
 
 .kda-line .deaths {
-  color: #f472b6;
+  color: var(--danger, #d70015);
 }
 
 .kda-line .sep {
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   font-weight: 500;
   margin: 0 2px;
 }
@@ -717,14 +789,14 @@ function perkRowIds(st) {
 }
 
 .mhc-ply.focus {
-  outline: 1px solid var(--accent, #c89b3c);
+  outline: 1px solid rgba(0, 113, 227, 0.45);
   border-radius: 6px;
   padding: 1px 4px;
 }
 
 .mhc-ply-name {
   font-size: 11px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -733,15 +805,15 @@ function perkRowIds(st) {
 .mhc-toggle {
   border: none;
   background: transparent;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   padding: 8px;
   cursor: pointer;
   border-radius: 8px;
 }
 
 .mhc-toggle:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text, #e7ecf3);
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
+  color: var(--accent, #0071e3);
 }
 
 .chev {
@@ -755,23 +827,27 @@ function perkRowIds(st) {
 }
 
 .mhc-panel {
-  border-top: 1px solid var(--border, #2d3a4d);
+  border-top: 1px solid rgba(52, 67, 86, 0.1);
   padding: 0 0 14px;
-  background: rgba(12, 16, 22, 0.72);
+  background:
+    linear-gradient(180deg, rgba(248, 251, 254, 0.7), rgba(255, 255, 255, 0.36)),
+    rgba(246, 249, 252, 0.5);
+  backdrop-filter: blur(24px) saturate(1.35);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
 }
 
 .mhc-tabs {
   display: flex;
   gap: 0;
   padding: 0 12px;
-  border-bottom: 1px solid var(--border, #2d3a4d);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
 }
 
 .mhc-tabs button {
   appearance: none;
   border: none;
   background: transparent;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   padding: 10px 16px;
   cursor: pointer;
   font-size: 13px;
@@ -780,12 +856,12 @@ function perkRowIds(st) {
 }
 
 .mhc-tabs button:hover {
-  color: var(--text, #e7ecf3);
+  color: var(--accent, #0071e3);
 }
 
 .mhc-tabs button.active {
-  color: #93c5fd;
-  border-bottom-color: #3b82f6;
+  color: var(--accent, #0071e3);
+  border-bottom-color: var(--accent, #0071e3);
   font-weight: 600;
 }
 
@@ -795,17 +871,31 @@ function perkRowIds(st) {
 
 .mhc-teamsec {
   margin-bottom: 16px;
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.68));
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.34)),
+    rgba(255, 255, 255, 0.5);
+  box-shadow:
+    0 12px 30px rgba(38, 48, 64, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
 }
 
 .mhc-teamsec.win {
-  box-shadow: inset 3px 0 0 rgba(59, 130, 246, 0.55);
+  box-shadow:
+    inset 3px 0 0 rgba(59, 130, 246, 0.55),
+    0 12px 30px rgba(38, 48, 64, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.74);
 }
 
 .mhc-teamsec.lose {
-  box-shadow: inset 3px 0 0 rgba(248, 113, 113, 0.45);
+  box-shadow:
+    inset 3px 0 0 rgba(215, 0, 21, 0.22),
+    0 12px 30px rgba(38, 48, 64, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.74);
 }
 
 .mhc-teamsec-head {
@@ -814,7 +904,7 @@ function perkRowIds(st) {
   gap: 12px;
   align-items: baseline;
   padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.38);
   font-size: 13px;
 }
 
@@ -831,20 +921,20 @@ function perkRowIds(st) {
 .mhc-ov-table th {
   text-align: left;
   padding: 8px 10px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   font-weight: 600;
-  border-bottom: 1px solid var(--border, #2d3a4d);
-  background: rgba(0, 0, 0, 0.2);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: rgba(255, 255, 255, 0.42);
 }
 
 .mhc-ov-table td {
   padding: 10px;
   vertical-align: middle;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
 
 .mhc-ov-table tr.hilite td {
-  background: rgba(200, 155, 60, 0.1);
+  background: rgba(0, 122, 255, 0.09);
 }
 
 .col-info {
@@ -883,8 +973,9 @@ function perkRowIds(st) {
   height: 18px;
   padding: 0 4px;
   border-radius: 4px;
-  background: #0f172a;
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(29, 29, 31, 0.86);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.55);
   font-size: 10px;
   font-weight: 700;
   display: flex;
@@ -925,7 +1016,7 @@ function perkRowIds(st) {
 }
 
 .dmg-dealt {
-  color: #fdba74;
+  color: #b85c00;
   font-weight: 600;
 }
 
@@ -939,7 +1030,7 @@ function perkRowIds(st) {
 .bar-track {
   height: 6px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(0, 0, 0, 0.06);
   overflow: hidden;
 }
 
@@ -990,23 +1081,23 @@ function perkRowIds(st) {
   text-align: left;
   padding: 10px 12px;
   font-weight: 600;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   vertical-align: bottom;
-  border-bottom: 1px solid var(--border, #2d3a4d);
-  background: rgba(15, 20, 28, 0.98);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
+  background: rgba(255, 255, 255, 0.76);
 }
 
 .mhc-matrix-phead {
   padding: 8px 10px 10px;
   text-align: center;
   vertical-align: bottom;
-  border-bottom: 1px solid var(--border, #2d3a4d);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
   min-width: 72px;
-  background: rgba(15, 20, 28, 0.98);
+  background: rgba(255, 255, 255, 0.76);
 }
 
 .mhc-matrix-phead.hilite {
-  box-shadow: inset 0 -2px 0 rgba(200, 155, 60, 0.85);
+  box-shadow: inset 0 -2px 0 rgba(0, 122, 255, 0.8);
 }
 
 .mhc-matrix-head-inner {
@@ -1018,7 +1109,7 @@ function perkRowIds(st) {
 
 .mhc-matrix-pname {
   font-size: 10px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   max-width: 72px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1030,9 +1121,9 @@ function perkRowIds(st) {
   padding: 8px 12px;
   font-weight: 700;
   font-size: 12px;
-  color: #cbd5e1;
-  background: rgba(255, 255, 255, 0.06);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  color: var(--text, #1d1d1f);
+  background: rgba(255, 255, 255, 0.36);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
 
 .mhc-matrix-label {
@@ -1042,17 +1133,17 @@ function perkRowIds(st) {
   text-align: left;
   padding: 8px 12px;
   font-weight: 500;
-  color: var(--muted, #94a3b8);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  background: rgba(18, 24, 32, 0.98);
+  color: var(--muted, #6e6e73);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  background: rgba(255, 255, 255, 0.76);
 }
 
 .mhc-matrix-cell {
   padding: 8px 10px;
   text-align: center;
   white-space: nowrap;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  background: rgba(12, 16, 22, 0.55);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  background: rgba(255, 255, 255, 0.52);
 }
 
 .mhc-matrix-cell.num {
@@ -1060,14 +1151,14 @@ function perkRowIds(st) {
 }
 
 .mhc-matrix-cell.hilite {
-  background: rgba(200, 155, 60, 0.14);
+  background: var(--accent-soft, rgba(0, 122, 255, 0.11));
 }
 
 .sticky-left {
   position: sticky;
   left: 0;
   z-index: 2;
-  box-shadow: 4px 0 8px rgba(0, 0, 0, 0.25);
+  box-shadow: 4px 0 8px rgba(0, 0, 0, 0.06);
 }
 
 .mhc-matrix-corner.sticky-left {

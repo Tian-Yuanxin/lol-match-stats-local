@@ -1,11 +1,11 @@
 <template>
-  <div class="battles-view">
+  <div ref="viewEl" class="battles-view">
     <h1>全部战绩列表</h1>
-    <p class="muted intro">
+    <p class="muted intro" data-reveal>
       卡片布局对齐客户端/Akari 信息层级；召唤师技能、符文、装备需在二期同步入库。可选「焦点玩家」以高亮其在每局的战绩。
     </p>
 
-    <div class="card toolbar">
+    <div class="card toolbar" data-reveal>
       <label>玩法筛选</label>
       <select v-model="mode" @change="onFilterChange">
         <option v-for="m in MODE_OPTIONS" :key="m.value" :value="m.value">{{ m.label }}</option>
@@ -25,15 +25,21 @@
       <button type="button" :disabled="loading" @click="reload">刷新</button>
     </div>
 
-    <p v-if="error" class="err">{{ error }}</p>
+    <p v-if="error" class="err" data-reveal>{{ error }}</p>
 
-    <div v-if="loading && !items.length" class="muted">加载中…</div>
+    <div v-if="loading && !items.length" class="muted" data-reveal>加载中…</div>
 
     <div v-else class="card-list">
-      <BattleHistoryCard v-for="row in items" :key="row.battle.game_id" :item="row" />
+      <BattleHistoryCard
+        v-for="row in items"
+        :key="row.battle.game_id"
+        :item="row"
+        :style="{ '--reveal-delay': '0ms' }"
+        data-reveal="slide-right"
+      />
     </div>
 
-    <div v-if="items.length" class="pager card">
+    <div v-if="items.length" class="pager card" data-reveal>
       <button type="button" :disabled="page <= 1 || loading" @click="goPrev">上一页</button>
       <span class="muted pager-info">第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 局</span>
       <button type="button" :disabled="page >= totalPages || loading" @click="goNext">下一页</button>
@@ -45,8 +51,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { battlesRich, listUsers, MODE_OPTIONS, statsQuery } from '../api/http'
 import { useStatsQueryReload } from '../composables/useStatsQueryReload'
+import { useScrollReveal } from '../composables/useScrollReveal'
 import BattleHistoryCard from '../components/BattleHistoryCard.vue'
 
+const viewEl = ref(null)
 const mode = ref('all')
 const users = ref([])
 const focusSelection = ref('')
@@ -56,6 +64,7 @@ const total = ref(0)
 const items = ref([])
 const loading = ref(false)
 const error = ref('')
+const { refreshReveal } = useScrollReveal(viewEl)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / limit.value)))
 
@@ -103,6 +112,7 @@ async function load() {
     items.value = []
   } finally {
     loading.value = false
+    await refreshReveal()
   }
 }
 
@@ -157,11 +167,12 @@ onMounted(async () => {
 
 .toolbar label {
   font-size: 13px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
 }
 
 .card-list {
   margin-bottom: 16px;
+  overflow-x: clip;
 }
 
 .pager {

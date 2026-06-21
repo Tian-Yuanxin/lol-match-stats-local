@@ -11,6 +11,36 @@ const SYNC_HTTP_TIMEOUT_MS = 30 * 60 * 1000
 const STATS_INCLUDE_EPHEMERAL_KEY = 'lol_stats_include_ephemeral'
 const STATS_TIME_FROM_KEY = 'lol_stats_game_creation_from'
 const STATS_TIME_TO_KEY = 'lol_stats_game_creation_to'
+const ACTOR_KEY = 'lol_stats_actor'
+
+export function getCurrentActor() {
+  try {
+    return (localStorage.getItem(ACTOR_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function setCurrentActor(actor) {
+  const value = String(actor || '').trim().slice(0, 80)
+  try {
+    if (value) localStorage.setItem(ACTOR_KEY, value)
+    else localStorage.removeItem(ACTOR_KEY)
+    window.dispatchEvent(new CustomEvent('lol-stats-actor-changed', { detail: { actor: value } }))
+  } catch {
+    /* ignore */
+  }
+  return value
+}
+
+http.interceptors.request.use((config) => {
+  const actor = getCurrentActor()
+  if (actor) {
+    config.headers = config.headers || {}
+    config.headers['X-Lol-Stats-User'] = actor
+  }
+  return config
+})
 
 /** 时间范围：毫秒时间戳，与后端 battle.game_creation / LCU gameCreation 一致；未设置则不传参 */
 export function statsTimeRangeFromStorage() {
@@ -114,6 +144,16 @@ export async function listUsers() {
 
 export async function createUser(body) {
   const { data } = await http.post('/users', body)
+  return data
+}
+
+export async function createActivityLog(body) {
+  const { data } = await http.post('/activity/log', body || {})
+  return data
+}
+
+export async function listActivityLogs(limit = 100) {
+  const { data } = await http.get('/activity/logs', { params: { limit } })
   return data
 }
 
@@ -419,5 +459,40 @@ export async function createLlmShare(body) {
 /** 读取分享的 AI 对话（只读） */
 export async function getLlmShare(token) {
   const { data } = await http.get(`/llm/shares/${encodeURIComponent(token)}`)
+  return data
+}
+
+export async function generateNightReport(body) {
+  const { data } = await http.post('/llm/night-report', body || {}, { timeout: 300000 })
+  return data
+}
+
+export async function saveNightReport(body) {
+  const { data } = await http.post('/night-reports', body || {})
+  return data
+}
+
+export async function listNightReports(limit = 50) {
+  const { data } = await http.get('/night-reports', { params: { limit } })
+  return data
+}
+
+export async function getNightReport(id) {
+  const { data } = await http.get(`/night-reports/${id}`)
+  return data
+}
+
+export async function shareNightReport(id) {
+  const { data } = await http.post(`/night-reports/${id}/share`)
+  return data
+}
+
+export async function getSharedNightReport(token) {
+  const { data } = await http.get(`/night-reports/share/${encodeURIComponent(token)}`)
+  return data
+}
+
+export async function addNightReportComment(id, body) {
+  const { data } = await http.post(`/night-reports/${id}/comments`, body || {})
   return data
 }

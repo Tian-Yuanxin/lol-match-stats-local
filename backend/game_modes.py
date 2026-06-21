@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""玩法大类：召唤师峡谷 / 大乱斗 / 斗魂等（map_id 优先，其次 queue、game_mode）。"""
+"""玩法大类：召唤师峡谷 / 大乱斗 / 斗魂等（queue_id 优先，其次 map_id、game_mode）。"""
 
 from __future__ import annotations
 
@@ -72,17 +72,17 @@ def resolve_mode_bucket(
     if default_b not in MODE_BUCKETS:
         default_b = "other"
 
-    mid = _to_int_or_none(map_id)
-    if mid is not None:
-        key = str(mid)
-        hit = (cfg.get("map_id_to_bucket") or {}).get(key)
-        if hit in MODE_BUCKETS:
-            return str(hit)
-
     qid = _to_int_or_none(queue_id)
     if qid is not None:
         key = str(qid)
         hit = (cfg.get("queue_id_to_bucket") or {}).get(key)
+        if hit in MODE_BUCKETS:
+            return str(hit)
+
+    mid = _to_int_or_none(map_id)
+    if mid is not None:
+        key = str(mid)
+        hit = (cfg.get("map_id_to_bucket") or {}).get(key)
         if hit in MODE_BUCKETS:
             return str(hit)
 
@@ -111,20 +111,12 @@ def _sql_col(alias: str, col: str) -> str:
 
 def mode_bucket_sql_expr(alias: str = "") -> str:
     """
-    与 resolve_mode_bucket 一致：map_id → queue_id → game_mode → default_bucket。
+    与 resolve_mode_bucket 一致：queue_id → map_id → game_mode → default_bucket。
     用于 battle 表 WHERE 子句。
     """
     cfg = load_game_mode_config()
     a = alias
     whens: list[str] = []
-    for k, v in (cfg.get("map_id_to_bucket") or {}).items():
-        try:
-            mid = int(k)
-        except (TypeError, ValueError):
-            continue
-        if v not in MODE_BUCKETS:
-            continue
-        whens.append(f"WHEN {_sql_col(a, 'map_id')} = {mid} THEN '{v}'")
     for k, v in (cfg.get("queue_id_to_bucket") or {}).items():
         try:
             qid = int(k)
@@ -133,6 +125,14 @@ def mode_bucket_sql_expr(alias: str = "") -> str:
         if v not in MODE_BUCKETS:
             continue
         whens.append(f"WHEN {_sql_col(a, 'queue_id')} = {qid} THEN '{v}'")
+    for k, v in (cfg.get("map_id_to_bucket") or {}).items():
+        try:
+            mid = int(k)
+        except (TypeError, ValueError):
+            continue
+        if v not in MODE_BUCKETS:
+            continue
+        whens.append(f"WHEN {_sql_col(a, 'map_id')} = {mid} THEN '{v}'")
     for k, v in (cfg.get("game_mode_to_bucket") or {}).items():
         if v not in MODE_BUCKETS:
             continue
@@ -163,7 +163,7 @@ def meta_response() -> dict[str, Any]:
             {"id": "all", "label": MODE_BUCKET_LABELS["all"]},
             *[{"id": b, "label": MODE_BUCKET_LABELS[b]} for b in ("sr_like", "aram_like", "arena_like", "other")],
         ],
-        "resolution_order": ["map_id", "queue_id", "game_mode"],
+        "resolution_order": ["queue_id", "map_id", "game_mode"],
         "map_id_to_bucket": cfg.get("map_id_to_bucket") or {},
         "notes": {k: MODE_BUCKET_LABELS.get(k, k) for k in ("sr_like", "aram_like", "arena_like", "other")},
     }

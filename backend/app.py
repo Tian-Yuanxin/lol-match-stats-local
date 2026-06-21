@@ -36,6 +36,8 @@ from db import (
     count_battles,
     count_ephemeral_battles,
     create_llm_share,
+    create_night_report_share,
+    create_night_report,
     create_squad,
     delete_ephemeral_battles,
     delete_highlight,
@@ -43,12 +45,18 @@ from db import (
     get_battle_by_game_id,
     get_conn,
     get_llm_share,
+    get_night_report,
+    get_night_report_by_share_token,
     get_user,
     get_user_by_game_tag,
     init_db,
+    insert_activity_log,
     insert_highlight,
+    insert_night_report_comment,
+    list_activity_logs,
     list_battle_details,
     list_highlights,
+    list_night_reports,
     list_squads,
     list_users,
     query_battles_page,
@@ -105,6 +113,77 @@ atexit.register(_cleanup_ephemeral_battles_on_exit)
 
 app = Flask(__name__)
 CORS(app)
+
+
+def _request_actor(payload: dict[str, Any] | None = None) -> str:
+    raw = (
+        request.headers.get("X-Lol-Stats-User")
+        or request.headers.get("X-User-Name")
+        or request.headers.get("X-Actor")
+        or ((payload or {}).get("actor") if isinstance(payload, dict) else "")
+        or ""
+    )
+    actor = " ".join(str(raw).split()).strip()
+    return actor[:80] or "anonymous"
+
+
+def _request_ip() -> str:
+    forwarded = (request.headers.get("X-Forwarded-For") or "").split(",", 1)[0].strip()
+    return forwarded or (request.remote_addr or "")
+
+
+def _insert_activity_log(
+    *,
+    action: str,
+    status_code: int | None = None,
+    target: str | None = None,
+    detail: Any = None,
+    payload: dict[str, Any] | None = None,
+) -> int:
+    with get_conn(DB_PATH) as conn:
+        return insert_activity_log(
+            conn,
+            actor=_request_actor(payload),
+            action=action,
+            target=target,
+            status_code=status_code,
+            detail=detail,
+            ip=_request_ip(),
+            user_agent=request.headers.get("User-Agent") or "",
+        )
+
+
+def _try_activity_log(
+    *,
+    action: str,
+    status_code: int | None = None,
+    target: str | None = None,
+    detail: Any = None,
+) -> None:
+    try:
+        _insert_activity_log(
+            action=action,
+            status_code=status_code,
+            target=target,
+            detail=detail,
+        )
+    except Exception as e:
+        logger.warning("activity log failed: %s", e)
+
+
+@app.after_request
+def _auto_log_mutating_api(response):
+    if (
+        request.method in {"POST", "PUT", "DELETE"}
+        and request.path.startswith("/api/")
+        and request.path != "/api/activity/log"
+    ):
+        _try_activity_log(
+            action=f"{request.method} {request.path}",
+            target=request.path,
+            status_code=response.status_code,
+        )
+    return response
 
 
 def _game_creation_bounds_from_request() -> tuple[int | None, int | None]:
@@ -219,6 +298,33 @@ def _match_sync_kwargs(payload: dict) -> dict[str, Any]:
 
 def fail(message: str, code: str = "error", status: int = 400):
     return jsonify({"ok": False, "error": message, "code": code}), status
+
+
+@app.post("/api/activity/log")
+def api_activity_log_create():
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get("action") or "").strip()
+    if not action:
+        return fail("缺少 action", code="validation")
+    detail = payload.get("detail")
+    if detail is not None and not isinstance(detail, (dict, list, str, int, float, bool)):
+        detail = str(detail)
+    log_id = _insert_activity_log(
+        action=action,
+        target=str(payload.get("target") or "").strip() or None,
+        status_code=200,
+        detail=detail,
+        payload=payload,
+    )
+    return ok({"id": log_id})
+
+
+@app.get("/api/activity/logs")
+def api_activity_logs():
+    limit = int(request.args.get("limit") or 100)
+    with get_conn(DB_PATH) as conn:
+        rows = list_activity_logs(conn, limit=limit)
+    return ok({"logs": rows})
 
 
 def _resolve_sgp_server_or_fail(raw: str | None):
@@ -1903,6 +2009,240 @@ def api_llm_chat_spec():
             "tool_count": len(TOOL_DEFINITIONS),
         }
     )
+
+
+NIGHT_REPORT_SYSTEM_PROMPT = """
+你是《LOL 战绩统计》的“今晚报告”生成器。你的任务是先调用本地战绩工具查询事实，再输出一份适合前端渲染的结构化 JSON。
+
+硬性规则：
+1. 必须先调用工具获取数据，不要凭空编造战绩、玩家、对局或奖项。
+2. 最终回答只能是一个 JSON object，不要 Markdown，不要 ```json 代码块，不要额外解释。
+3. 语气是轻松吐槽，可以有梗，但禁止人身攻击、羞辱外貌、现实身份攻击、脏话和过度嘲讽。
+4. 时间范围和玩法口径来自 time_range_override；所有带范围/玩法参数的工具都要显式传入对应参数。
+5. 如果样本很少或没有对局，仍输出同一 schema，并用 empty_state 解释。
+6. 玩法名称必须按后端事实映射：queue_id=2400 或 game_mode=KIWI 是“海克斯大乱斗/极地大乱斗系”，禁止写成“斗魂竞技场”；queue_id=1700/1710/1750 或 game_mode=CHERRY 才是“斗魂竞技场”。
+
+优先调用这些工具组合：
+- stats_battles_rich：获取最近对局和参与者，构造时间线。
+- stats_fun_highlights：获取名场面。
+- stats_fun_war_criminal / stats_fun_feed_index / stats_fun_carry_me：生成轻松奖项。
+- stats_rankings / stats_party / stats_list_users：补充玩家和队伍视角。
+
+输出 schema_version 必须是 1，字段如下：
+{
+  "schema_version": 1,
+  "hero": {
+    "kicker": "短标签，例如 今晚报告",
+    "title": "主标题",
+    "subtitle": "一两句总结",
+    "mood": "一句气氛描述"
+  },
+  "summary_metrics": [
+    { "label": "指标名", "value": "展示值", "caption": "简短说明" }
+  ],
+  "timeline": [
+    { "time": "HH:mm 或 第N局", "title": "节点标题", "body": "故事描述", "tone": "win|loss|chaos|highlight|neutral" }
+  ],
+  "awards": [
+    { "title": "奖项名", "winner": "玩家名", "reason": "理由", "metric": "可选数据" }
+  ],
+  "player_spotlights": [
+    { "player": "玩家名", "title": "小标题", "body": "一段描述", "stat": "可选数据" }
+  ],
+  "closing": { "title": "收尾标题", "body": "收尾文案" },
+  "empty_state": { "title": "无数据标题", "body": "无数据说明" }
+}
+
+数组数量建议：summary_metrics 3-5 个，timeline 3-8 个，awards 3-6 个，player_spotlights 2-5 个。
+""".strip()
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+        raw = re.sub(r"\s*```$", "", raw).strip()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        data = json.loads(raw[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("LLM did not return a JSON object")
+    return data
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _normalize_night_report(data: dict[str, Any]) -> dict[str, Any]:
+    if int(data.get("schema_version") or 0) != 1:
+        raise ValueError("night report schema_version must be 1")
+    return {
+        "schema_version": 1,
+        "hero": _as_dict(data.get("hero")),
+        "summary_metrics": _as_list(data.get("summary_metrics")),
+        "timeline": _as_list(data.get("timeline")),
+        "awards": _as_list(data.get("awards")),
+        "player_spotlights": _as_list(data.get("player_spotlights")),
+        "closing": _as_dict(data.get("closing")),
+        "empty_state": _as_dict(data.get("empty_state")),
+    }
+
+
+@app.post("/api/llm/night-report")
+def api_llm_night_report():
+    """生成结构化“今晚报告”：LLM 调用本地工具取数，最终只返回 JSON 数据供前端渲染。"""
+    payload = request.get_json(silent=True) or {}
+    tro = payload.get("time_range_override")
+    debug = bool(payload.get("debug"))
+    tone = str(payload.get("tone") or "light_roast").strip() or "light_roast"
+
+    messages = [
+        {
+            "role": "user",
+            "content": (
+                "请生成一份“今晚报告”。"
+                f" tone={tone}。"
+                " 先调用工具查询数据，最后严格输出符合 schema_version=1 的 JSON。"
+            ),
+        }
+    ]
+
+    try:
+        out = run_llm_chat_turns(
+            messages,
+            time_range_override=tro if isinstance(tro, dict) else None,
+            system_prompt=NIGHT_REPORT_SYSTEM_PROMPT,
+            debug=debug,
+            http_get=flask_test_client_getter(app),
+        )
+    except requests.HTTPError as e:
+        logger.warning("night report LLM HTTPError: %s", e)
+        return jsonify({"ok": False, "error": f"上游 LLM 请求失败: {e}", "code": "llm_upstream"}), 502
+    except LlmUpstreamError as e:
+        logger.warning("night report LLM upstream error: %s", e)
+        return jsonify({"ok": False, "error": str(e), "code": "llm_upstream"}), 502
+    except Exception as e:
+        logger.warning("night report LLM failed: %s", e)
+        return jsonify({"ok": False, "error": str(e), "code": "llm"}), 502
+
+    if not out.get("ok"):
+        error = str(out.get("error") or "LLM 生成失败")
+        code = "llm_config" if "API_KEY" in error or "api_key" in error.lower() else "llm"
+        status = 503 if code == "llm_config" else 500
+        return jsonify({"ok": False, "error": error, "code": code}), status
+
+    raw_answer = str(out.get("answer") or "").strip()
+    try:
+        report = _normalize_night_report(_extract_json_object(raw_answer))
+    except Exception as e:
+        return jsonify(
+            {
+                "ok": False,
+                "error": f"LLM 未返回可解析的今晚报告 JSON: {e}",
+                "code": "llm_json",
+                "raw_answer": raw_answer,
+            }
+        ), 502
+
+    body: dict[str, Any] = {"ok": True, "data": report, "raw_answer": raw_answer}
+    if debug and out.get("debug_rounds") is not None:
+        body["debug_rounds"] = out.get("debug_rounds")
+    return jsonify(body)
+
+
+@app.post("/api/night-reports")
+def api_night_reports_create():
+    payload = request.get_json(silent=True) or {}
+    report_raw = payload.get("report")
+    if not isinstance(report_raw, dict):
+        return fail("report 必须是对象", code="validation")
+    try:
+        report = _normalize_night_report(report_raw)
+    except Exception as e:
+        return fail(f"report 格式不正确: {e}", code="validation")
+    query = payload.get("query")
+    if query is not None and not isinstance(query, dict):
+        return fail("query 必须是对象", code="validation")
+
+    with get_conn(DB_PATH) as conn:
+        row = create_night_report(
+            conn,
+            title=str(payload.get("title") or "").strip() or report["hero"].get("title") or "今晚报告",
+            creator=_request_actor(payload),
+            report=report,
+            query=query or {},
+            raw_answer=str(payload.get("raw_answer") or ""),
+        )
+    return ok({"report": row})
+
+
+@app.get("/api/night-reports")
+def api_night_reports_list():
+    limit = int(request.args.get("limit") or 50)
+    with get_conn(DB_PATH) as conn:
+        rows = list_night_reports(conn, limit=limit)
+    return ok({"reports": rows})
+
+
+@app.get("/api/night-reports/<int:report_id>")
+def api_night_reports_get(report_id: int):
+    with get_conn(DB_PATH) as conn:
+        row = get_night_report(conn, report_id)
+    if not row:
+        return fail("报告不存在或已删除", code="not_found", status=404)
+    return ok({"report": row})
+
+
+@app.post("/api/night-reports/<int:report_id>/share")
+def api_night_reports_share(report_id: int):
+    with get_conn(DB_PATH) as conn:
+        token = create_night_report_share(conn, report_id)
+    if not token:
+        return fail("报告不存在或已删除", code="not_found", status=404)
+    share_path = f"/night-report/share/{token}"
+    return ok({"share_token": token, "share_path": share_path, "share_url": request.host_url.rstrip("/") + share_path})
+
+
+@app.get("/api/night-reports/share/<share_token>")
+def api_night_reports_share_get(share_token: str):
+    with get_conn(DB_PATH) as conn:
+        row = get_night_report_by_share_token(conn, share_token)
+    if not row:
+        return fail("分享不存在或已失效", code="not_found", status=404)
+    return ok({"report": row})
+
+
+@app.post("/api/night-reports/<int:report_id>/comments")
+def api_night_report_comments_create(report_id: int):
+    payload = request.get_json(silent=True) or {}
+    body = " ".join(str(payload.get("body") or "").split()).strip()
+    if not body:
+        return fail("评论内容不能为空", code="validation")
+    anchor_key = " ".join(str(payload.get("anchor_key") or "report").split()).strip() or "report"
+    anchor_label = " ".join(str(payload.get("anchor_label") or "").split()).strip()
+
+    with get_conn(DB_PATH) as conn:
+        if not get_night_report(conn, report_id):
+            return fail("报告不存在或已删除", code="not_found", status=404)
+        comment = insert_night_report_comment(
+            conn,
+            report_id=report_id,
+            actor=_request_actor(payload),
+            anchor_key=anchor_key,
+            anchor_label=anchor_label,
+            body=body,
+        )
+    return ok({"comment": comment})
 
 
 @app.post("/api/llm/chat")

@@ -56,7 +56,7 @@ const wrapStyle = computed(() => ({
   justify-content: center;
   overflow: hidden;
   flex-shrink: 0;
-  background: #1e293b;
+  background: var(--surface-muted, #f5f5f7);
   vertical-align: middle;
 }
 
@@ -70,6 +70,6 @@ const wrapStyle = computed(() => ({
 .champion-icon-fallback {
   font-size: 14px;
   font-weight: 600;
-  color: #94a3b8;
+  color: var(--muted, #6e6e73);
 }
 </style>

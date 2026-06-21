@@ -8,7 +8,7 @@ export async function copyElementAsImage(element, options = {}) {
   if (!element) throw new Error('无可截图内容')
 
   const canvas = await html2canvas(element, {
-    backgroundColor: options.backgroundColor ?? '#1a2332',
+    backgroundColor: options.backgroundColor ?? '#ffffff',
     scale: options.scale ?? Math.min(window.devicePixelRatio || 1, 2),
     useCORS: true,
     logging: false,

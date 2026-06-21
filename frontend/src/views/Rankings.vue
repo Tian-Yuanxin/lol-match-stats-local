@@ -269,14 +269,14 @@ function buildBoxplotOption(metrics) {
       type: 'category',
       gridIndex: i,
       data: names,
-      axisLabel: { color: '#8b9cb3', rotate: names.length > 4 ? 22 : 0, interval: 0 },
-      axisLine: { lineStyle: { color: '#3a4a63' } }
+      axisLabel: { color: '#6e6e73', rotate: names.length > 4 ? 22 : 0, interval: 0 },
+      axisLine: { lineStyle: { color: 'rgba(0, 0, 0, 0.12)' } }
     })
     yAxes.push({
       type: 'value',
       gridIndex: i,
-      splitLine: { lineStyle: { color: '#2a3545' } },
-      axisLabel: { color: '#8b9cb3', formatter: (v) => formatAxisValue(v) }
+      splitLine: { lineStyle: { color: 'rgba(0, 0, 0, 0.08)' } },
+      axisLabel: { color: '#6e6e73', formatter: (v) => formatAxisValue(v) }
     })
     series.push({
       type: 'boxplot',
@@ -391,22 +391,22 @@ function buildViolinOption(metrics) {
       interval: 1,
       gridIndex: i,
       axisLabel: {
-        color: '#8b9cb3',
+        color: '#6e6e73',
         formatter(v) {
           const idx = Math.round(v)
           if (idx < 0 || idx >= names.length) return ''
           return names[idx]
         }
       },
-      axisLine: { lineStyle: { color: '#3a4a63' } }
+      axisLine: { lineStyle: { color: 'rgba(0, 0, 0, 0.12)' } }
     })
     yAxes.push({
       type: 'value',
       gridIndex: i,
       min: yMin,
       max: yMax,
-      splitLine: { lineStyle: { color: '#2a3545' } },
-      axisLabel: { color: '#8b9cb3', formatter: (v) => formatAxisValue(v) }
+      splitLine: { lineStyle: { color: 'rgba(0, 0, 0, 0.08)' } },
+      axisLabel: { color: '#6e6e73', formatter: (v) => formatAxisValue(v) }
     })
     series.push({
       type: 'custom',
@@ -573,6 +573,18 @@ onBeforeUnmount(() => {
   padding: 6px 12px;
   font-size: 13px;
   border-radius: 8px;
+  color: var(--button-ink, #155a9b);
+}
+
+.rank-toolbar button.muted {
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
+  border-color: rgba(0, 113, 227, 0.2);
+  color: var(--accent, #0071e3);
+}
+
+.rank-toolbar button.muted:hover:not(:disabled) {
+  background: rgba(0, 113, 227, 0.16);
+  color: var(--accent, #0071e3);
 }
 
 .rank-hint {
@@ -584,7 +596,7 @@ onBeforeUnmount(() => {
 .box-section-title {
   font-size: 1.05rem;
   margin: 0 0 8px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   font-weight: 600;
 }
 

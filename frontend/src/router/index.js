@@ -12,6 +12,8 @@ import Lanes from '../views/Lanes.vue'
 import RandomDraft from '../views/RandomDraft.vue'
 import Agent from '../views/Agent.vue'
 import ShareView from '../views/ShareView.vue'
+import ActivityLogs from '../views/ActivityLogs.vue'
+import NightReport from '../views/NightReport.vue'
 
 export default createRouter({
   history: createWebHistory(),
@@ -27,7 +29,15 @@ export default createRouter({
     { path: '/party', name: 'party', component: Party },
     { path: '/battles', name: 'battles', component: Battles },
     { path: '/fun', name: 'fun', component: Fun },
+    { path: '/night-report', name: 'night-report', component: NightReport },
+    {
+      path: '/night-report/share/:token',
+      name: 'night-report-share',
+      component: NightReport,
+      meta: { allowAnonymous: true, minimalLayout: true }
+    },
     { path: '/agent', name: 'agent', component: Agent },
+    { path: '/logs', name: 'logs', component: ActivityLogs },
     { path: '/share/:token', name: 'share', component: ShareView, meta: { minimalLayout: true } }
   ]
 })

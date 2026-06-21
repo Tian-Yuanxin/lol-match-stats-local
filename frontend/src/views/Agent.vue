@@ -419,7 +419,13 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 6px;
   margin: 12px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 6px;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.68));
+  border-radius: 8px;
+  background: var(--glass-bg, rgba(255, 255, 255, 0.68));
+  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9));
+  backdrop-filter: blur(22px) saturate(1.25);
+  -webkit-backdrop-filter: blur(22px) saturate(1.25);
 }
 .agent-tab {
   display: inline-flex;
@@ -427,22 +433,22 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 9px 14px;
   border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 8px 8px 0 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
 }
 .agent-tab.active {
-  background: var(--card);
-  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.64);
+  border-color: rgba(255, 255, 255, 0.72);
   color: var(--text);
+  box-shadow: 0 8px 18px rgba(38, 48, 64, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.76);
 }
 .agent-tab-count {
   min-width: 18px;
   height: 18px;
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(200, 155, 60, 0.18);
+  background: var(--accent-soft, rgba(0, 113, 227, 0.1));
   color: var(--accent);
   font-size: 11px;
   line-height: 18px;
@@ -505,13 +511,14 @@ onBeforeUnmount(() => {
   text-align: left;
   padding: 9px 10px;
   border-radius: 8px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.68));
+  background: rgba(255, 255, 255, 0.48);
   color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.64);
 }
 .qq-conv-btn.active {
-  border-color: rgba(200, 155, 60, 0.7);
-  background: rgba(200, 155, 60, 0.12);
+  border-color: rgba(0, 122, 255, 0.3);
+  background: var(--accent-soft, rgba(0, 122, 255, 0.11));
 }
 .qq-conv-label,
 .qq-conv-meta {
@@ -547,7 +554,13 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 .agent-share-btn.ghost {
-  background: transparent;
+  background: rgba(255, 255, 255, 0.46);
+  color: var(--accent, #007aff);
+  border-color: rgba(0, 122, 255, 0.2);
+}
+.agent-share-btn.ghost:hover:not(:disabled) {
+  background: var(--accent-soft, rgba(0, 122, 255, 0.11));
+  color: var(--accent, #007aff);
 }
 .share-tip {
   font-size: 12px;
@@ -561,7 +574,9 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   font-size: 12px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.48);
+  border-color: rgba(255, 255, 255, 0.62);
+  color: var(--text);
 }
 .agent-compose {
   display: flex;
@@ -577,11 +592,11 @@ onBeforeUnmount(() => {
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: #121820;
+  background: var(--control-bg, rgba(255, 255, 255, 0.62));
   color: var(--text);
 }
 .agent-err {
-  color: #e88;
+  color: var(--danger, #d70015);
 }
 @media (max-width: 760px) {
   .qq-body {

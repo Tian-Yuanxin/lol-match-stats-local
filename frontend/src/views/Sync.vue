@@ -190,7 +190,7 @@ async function runCacheClear() {
 .sep {
   margin: 16px 0;
   border: 0;
-  border-top: 1px solid var(--border, #333);
+  border-top: 1px solid var(--border, rgba(0, 0, 0, 0.1));
 }
 .row-actions {
   display: flex;
@@ -200,7 +200,8 @@ async function runCacheClear() {
 }
 button.secondary {
   opacity: 0.95;
-  border: 1px solid var(--border, #444);
+  border: 1px solid rgba(0, 113, 227, 0.2);
   background: transparent;
+  color: var(--accent, #0071e3);
 }
 </style>

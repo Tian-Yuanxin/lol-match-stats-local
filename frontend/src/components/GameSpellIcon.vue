@@ -33,8 +33,8 @@ watch(
   justify-content: center;
   border-radius: 4px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--surface-muted, #f5f5f7);
+  border: 1px solid var(--border, rgba(0, 0, 0, 0.1));
   flex-shrink: 0;
 }
 .gspell img {
@@ -47,6 +47,6 @@ watch(
   width: 45%;
   height: 45%;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(0, 0, 0, 0.045);
 }
 </style>

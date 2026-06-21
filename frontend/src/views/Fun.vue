@@ -532,9 +532,10 @@ onMounted(async () => {
   flex-direction: column;
   min-width: 0;
   padding: 12px 12px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--border, #2d3a4d);
-  background: rgba(0, 0, 0, 0.18);
+  border-radius: 8px;
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.68));
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9));
 }
 .lb-panel-title {
   margin: 0 0 8px;
@@ -554,8 +555,8 @@ onMounted(async () => {
   font-size: 12px;
   line-height: 1.5;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.62);
 }
 .lb-scroll {
   flex: 1;
@@ -577,12 +578,12 @@ onMounted(async () => {
 .lb-table thead th {
   font-weight: 600;
   font-size: 12px;
-  color: var(--muted, #8b9cb3);
-  border-bottom: 1px solid var(--border, #2d3a4d);
+  color: var(--muted, #6e6e73);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
   white-space: nowrap;
 }
 .lb-table tbody tr:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--row-hover, rgba(0, 113, 227, 0.05));
 }
 .col-rank {
   width: 2.25rem;
@@ -644,7 +645,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 .culprit {
-  color: #c66;
+  color: var(--danger, #d70015);
 }
 .duo-grid {
   display: grid;
@@ -667,12 +668,12 @@ onMounted(async () => {
   margin-left: 8px;
   background: none;
   border: none;
-  color: #6af;
+  color: var(--accent, #0071e3);
   cursor: pointer;
   text-decoration: underline;
 }
 .linkish.danger {
-  color: #e77;
+  color: var(--danger, #d70015);
 }
 .hl-form {
   display: flex;

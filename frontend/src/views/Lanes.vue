@@ -183,20 +183,20 @@ onMounted(fetch)
 .lanes-table td {
   padding: 8px 10px;
   text-align: left;
-  border-bottom: 1px solid var(--border, #2d3a4d);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
 }
 
 .lanes-table th {
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   font-weight: 600;
 }
 
 .row-highlight td {
-  background: rgba(200, 155, 60, 0.08);
+  background: rgba(0, 113, 227, 0.06);
 }
 
 .row-highlight td:nth-child(4) {
-  color: var(--accent, #c89b3c);
+  color: var(--accent, #0071e3);
   font-weight: 600;
 }
 </style>

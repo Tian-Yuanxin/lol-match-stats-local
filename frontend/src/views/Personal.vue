@@ -136,8 +136,8 @@ async function load() {
         chart.setOption({
           backgroundColor: 'transparent',
           tooltip: {},
-          xAxis: { type: 'category', data: lanes.map((x) => x.lane), axisLabel: { color: '#8b9cb3' } },
-          yAxis: { type: 'value', axisLabel: { color: '#8b9cb3' } },
+          xAxis: { type: 'category', data: lanes.map((x) => x.lane), axisLabel: { color: '#6e6e73' } },
+          yAxis: { type: 'value', axisLabel: { color: '#6e6e73' } },
           series: [{ type: 'bar', data: lanes.map((x) => x.avg_score), color: '#4fc3f7' }]
         })
       }

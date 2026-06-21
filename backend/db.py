@@ -145,7 +145,9 @@ def init_db(db_path: Path) -> None:
         ensure_user_schema(conn)
         ensure_battle_ephemeral_schema(conn)
         ensure_fun_tables(conn)
+        ensure_activity_log_table(conn)
         ensure_llm_share_table(conn)
+        ensure_night_report_tables(conn)
         conn.commit()
 
 
@@ -644,6 +646,94 @@ def list_highlights(
     return [dict(r) for r in rows]
 
 
+def ensure_activity_log_table(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT,
+            status_code INTEGER,
+            detail_json TEXT,
+            ip TEXT,
+            user_agent TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_activity_log_id ON activity_log(id DESC);
+        CREATE INDEX IF NOT EXISTS idx_activity_log_actor ON activity_log(actor);
+        """
+    )
+
+
+def _activity_text(value: Any, default: str, limit: int) -> str:
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        text = default
+    return text[:limit]
+
+
+def insert_activity_log(
+    conn: sqlite3.Connection,
+    *,
+    actor: str | None,
+    action: str,
+    target: str | None = None,
+    status_code: int | None = None,
+    detail: Any = None,
+    ip: str | None = None,
+    user_agent: str | None = None,
+) -> int:
+    ensure_activity_log_table(conn)
+    detail_json = None
+    if detail is not None:
+        detail_json = json.dumps(detail, ensure_ascii=False, sort_keys=True)
+    cur = conn.execute(
+        """
+        INSERT INTO activity_log (
+            actor, action, target, status_code, detail_json, ip, user_agent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            _activity_text(actor, "anonymous", 80),
+            _activity_text(action, "event", 120),
+            _activity_text(target, "", 240) or None,
+            int(status_code) if status_code is not None else None,
+            detail_json,
+            _activity_text(ip, "", 80) or None,
+            _activity_text(user_agent, "", 240) or None,
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def list_activity_logs(conn: sqlite3.Connection, *, limit: int = 100) -> list[dict[str, Any]]:
+    ensure_activity_log_table(conn)
+    limit = max(1, min(int(limit), 500))
+    rows = conn.execute(
+        """
+        SELECT id, actor, action, target, status_code, detail_json, ip, user_agent, created_at
+        FROM activity_log
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        raw = item.pop("detail_json", None)
+        if raw:
+            try:
+                item["detail"] = json.loads(raw)
+            except json.JSONDecodeError:
+                item["detail"] = raw
+        else:
+            item["detail"] = None
+        out.append(item)
+    return out
+
+
 def ensure_llm_share_table(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -698,6 +788,240 @@ def get_llm_share(conn: sqlite3.Connection, share_token: str) -> dict[str, Any] 
         "messages": payload.get("messages") or [],
         "meta": payload.get("meta") or {},
     }
+
+
+def ensure_night_report_tables(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS night_report (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            creator TEXT NOT NULL,
+            query_json TEXT,
+            report_json TEXT NOT NULL,
+            raw_answer TEXT,
+            share_token TEXT UNIQUE,
+            shared_at TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_night_report_id ON night_report(id DESC);
+        CREATE INDEX IF NOT EXISTS idx_night_report_created ON night_report(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS night_report_comment (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_id INTEGER NOT NULL,
+            actor TEXT NOT NULL,
+            anchor_key TEXT NOT NULL,
+            anchor_label TEXT,
+            body TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (report_id) REFERENCES night_report(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_night_report_comment_report ON night_report_comment(report_id, id);
+        """
+    )
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(night_report)").fetchall()}
+    if "share_token" not in cols:
+        conn.execute("ALTER TABLE night_report ADD COLUMN share_token TEXT")
+    if "shared_at" not in cols:
+        conn.execute("ALTER TABLE night_report ADD COLUMN shared_at TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_night_report_share_token ON night_report(share_token)")
+
+
+def _night_report_text(value: Any, default: str, limit: int) -> str:
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        text = default
+    return text[:limit]
+
+
+def _json_dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _json_load_obj(raw: str | None) -> dict[str, Any]:
+    try:
+        data = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _night_report_comments(conn: sqlite3.Connection, report_id: int) -> list[dict[str, Any]]:
+    ensure_night_report_tables(conn)
+    rows = conn.execute(
+        """
+        SELECT id, report_id, actor, anchor_key, anchor_label, body, created_at
+        FROM night_report_comment
+        WHERE report_id = ?
+        ORDER BY id
+        """,
+        (int(report_id),),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_night_report(
+    conn: sqlite3.Connection,
+    *,
+    title: str | None,
+    creator: str | None,
+    report: dict[str, Any],
+    query: dict[str, Any] | None = None,
+    raw_answer: str | None = None,
+) -> dict[str, Any]:
+    ensure_night_report_tables(conn)
+    cur = conn.execute(
+        """
+        INSERT INTO night_report (title, creator, query_json, report_json, raw_answer)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            _night_report_text(title, "今晚报告", 120),
+            _night_report_text(creator, "anonymous", 80),
+            _json_dump(query or {}),
+            _json_dump(report),
+            str(raw_answer or "")[:200000] or None,
+        ),
+    )
+    return get_night_report(conn, int(cur.lastrowid)) or {}
+
+
+def list_night_reports(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
+    ensure_night_report_tables(conn)
+    limit = max(1, min(int(limit), 200))
+    rows = conn.execute(
+        """
+        SELECT id, title, creator, query_json, share_token, shared_at, created_at
+        FROM night_report
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "id": int(r["id"]),
+                "title": r["title"],
+                "creator": r["creator"],
+                "query": _json_load_obj(r["query_json"]),
+                "share_token": r["share_token"],
+                "shared_at": r["shared_at"],
+                "created_at": r["created_at"],
+            }
+        )
+    return out
+
+
+def get_night_report(conn: sqlite3.Connection, report_id: int) -> dict[str, Any] | None:
+    ensure_night_report_tables(conn)
+    row = conn.execute(
+        """
+        SELECT id, title, creator, query_json, report_json, raw_answer, share_token, shared_at, created_at
+        FROM night_report
+        WHERE id = ?
+        """,
+        (int(report_id),),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": int(row["id"]),
+        "title": row["title"],
+        "creator": row["creator"],
+        "query": _json_load_obj(row["query_json"]),
+        "data": _json_load_obj(row["report_json"]),
+        "raw_answer": row["raw_answer"],
+        "share_token": row["share_token"],
+        "shared_at": row["shared_at"],
+        "created_at": row["created_at"],
+        "comments": _night_report_comments(conn, int(row["id"])),
+    }
+
+
+def create_night_report_share(conn: sqlite3.Connection, report_id: int) -> str | None:
+    ensure_night_report_tables(conn)
+    row = conn.execute(
+        "SELECT id, share_token FROM night_report WHERE id = ?",
+        (int(report_id),),
+    ).fetchone()
+    if not row:
+        return None
+    if row["share_token"]:
+        return str(row["share_token"])
+
+    for _ in range(8):
+        token = secrets.token_urlsafe(12)
+        try:
+            cur = conn.execute(
+                """
+                UPDATE night_report
+                SET share_token = ?, shared_at = datetime('now')
+                WHERE id = ? AND share_token IS NULL
+                """,
+                (token, int(report_id)),
+            )
+            if int(cur.rowcount or 0) > 0:
+                return token
+            existing = conn.execute(
+                "SELECT share_token FROM night_report WHERE id = ?",
+                (int(report_id),),
+            ).fetchone()
+            if existing and existing["share_token"]:
+                return str(existing["share_token"])
+        except sqlite3.IntegrityError:
+            continue
+    raise RuntimeError("could not allocate night report share token")
+
+
+def get_night_report_by_share_token(conn: sqlite3.Connection, share_token: str) -> dict[str, Any] | None:
+    ensure_night_report_tables(conn)
+    token = " ".join(str(share_token or "").split()).strip()
+    if not token:
+        return None
+    row = conn.execute(
+        "SELECT id FROM night_report WHERE share_token = ?",
+        (token,),
+    ).fetchone()
+    if not row:
+        return None
+    return get_night_report(conn, int(row["id"]))
+
+
+def insert_night_report_comment(
+    conn: sqlite3.Connection,
+    *,
+    report_id: int,
+    actor: str | None,
+    anchor_key: str | None,
+    anchor_label: str | None = None,
+    body: str,
+) -> dict[str, Any]:
+    ensure_night_report_tables(conn)
+    cur = conn.execute(
+        """
+        INSERT INTO night_report_comment (report_id, actor, anchor_key, anchor_label, body)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            int(report_id),
+            _night_report_text(actor, "anonymous", 80),
+            _night_report_text(anchor_key, "report", 80),
+            _night_report_text(anchor_label, "", 120) or None,
+            _night_report_text(body, "", 500),
+        ),
+    )
+    row = conn.execute(
+        """
+        SELECT id, report_id, actor, anchor_key, anchor_label, body, created_at
+        FROM night_report_comment
+        WHERE id = ?
+        """,
+        (int(cur.lastrowid),),
+    ).fetchone()
+    return dict(row) if row else {}
 
 
 def count_imported_matches_for_puuid(

@@ -324,9 +324,9 @@ async function load() {
         xAxis: {
           type: 'category',
           data: slice.map((h) => h.champion_name),
-          axisLabel: { color: '#8b9cb3', rotate: 36, fontSize: 11 }
+          axisLabel: { color: '#6e6e73', rotate: 36, fontSize: 11 }
         },
-        yAxis: { type: 'value', name: '胜率%', axisLabel: { color: '#8b9cb3', fontSize: 11 } },
+        yAxis: { type: 'value', name: '胜率%', axisLabel: { color: '#6e6e73', fontSize: 11 } },
         series: [{ type: 'bar', data: slice.map((h) => h.win_rate), color: '#81c784' }]
       })
       chart.resize()
@@ -403,7 +403,7 @@ onBeforeUnmount(() => {
 
 .t-label {
   font-size: 12px;
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   white-space: nowrap;
 }
 
@@ -426,7 +426,7 @@ onBeforeUnmount(() => {
 .t-gap {
   width: 1px;
   height: 18px;
-  background: var(--border, #2d3a4d);
+  background: var(--border, rgba(0, 0, 0, 0.1));
   margin: 0 4px;
   flex-shrink: 0;
 }
@@ -602,11 +602,11 @@ onBeforeUnmount(() => {
 .by-champ-table td {
   padding: 6px 8px;
   text-align: left;
-  border-bottom: 1px solid var(--border, #2d3a4d);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.1));
 }
 
 .by-champ-table th {
-  color: var(--muted, #8b9cb3);
+  color: var(--muted, #6e6e73);
   font-weight: 600;
   white-space: nowrap;
 }
