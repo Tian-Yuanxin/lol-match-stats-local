@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS user (
     created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS person (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    display_name TEXT NOT NULL UNIQUE,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS battle (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     game_id INTEGER NOT NULL UNIQUE,
@@ -114,10 +120,57 @@ def ensure_battle_detail_schema(conn: sqlite3.Connection) -> None:
 
 
 def ensure_user_schema(conn: sqlite3.Connection) -> None:
-    """旧库补列：SGP 战绩区服（与其它大区玩家同步时用）。"""
+    """旧库补列：SGP 战绩区服、真实使用者归属。"""
     cols = {row[1] for row in conn.execute("PRAGMA table_info(user)").fetchall()}
     if "sgp_server_id" not in cols:
         conn.execute("ALTER TABLE user ADD COLUMN sgp_server_id TEXT")
+    if "person_id" not in cols:
+        conn.execute("ALTER TABLE user ADD COLUMN person_id INTEGER")
+
+
+def ensure_person_schema(conn: sqlite3.Connection) -> None:
+    """真实使用者表；旧数据按 user.display_name 自动各自归属。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS person (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            display_name TEXT NOT NULL UNIQUE,
+            created_at TEXT DEFAULT (datetime('now'))
+        )
+        """
+    )
+    ensure_user_schema(conn)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_user_person ON user(person_id)")
+    rows = conn.execute(
+        """
+        SELECT id, display_name
+        FROM user
+        WHERE person_id IS NULL
+           OR person_id NOT IN (SELECT id FROM person)
+        ORDER BY id
+        """
+    ).fetchall()
+    for row in rows:
+        user_id = int(row[0])
+        name = _clean_person_name(row[1]) or f"玩家{user_id}"
+        person_id = ensure_person(conn, name)
+        conn.execute(
+            "UPDATE user SET person_id = ?, display_name = ? WHERE id = ?",
+            (person_id, name, user_id),
+        )
+
+
+def _clean_person_name(display_name: str | None) -> str:
+    return " ".join(str(display_name or "").split()).strip()[:80]
+
+
+def ensure_person(conn: sqlite3.Connection, display_name: str) -> int:
+    name = _clean_person_name(display_name)
+    if not name:
+        raise ValueError("display_name is required")
+    conn.execute("INSERT OR IGNORE INTO person(display_name) VALUES (?)", (name,))
+    row = conn.execute("SELECT id FROM person WHERE display_name = ?", (name,)).fetchone()
+    return int(row[0])
 
 
 def ensure_battle_ephemeral_schema(conn: sqlite3.Connection) -> None:
@@ -143,6 +196,7 @@ def init_db(db_path: Path) -> None:
         conn.executescript(SCHEMA)
         ensure_battle_detail_schema(conn)
         ensure_user_schema(conn)
+        ensure_person_schema(conn)
         ensure_battle_ephemeral_schema(conn)
         ensure_fun_tables(conn)
         ensure_activity_log_table(conn)
@@ -186,14 +240,18 @@ def insert_user(
     sgp_server_id: str | None = None,
 ) -> int:
     ensure_user_schema(conn)
+    ensure_person_schema(conn)
+    clean_name = _clean_person_name(display_name)
+    person_id = ensure_person(conn, clean_name)
     conn.execute(
         """
         INSERT INTO user (
-            display_name, game_name, tag_line, summoner_name, region, puuid, summoner_id, favorite_lane, sgp_server_id
+            display_name, game_name, tag_line, summoner_name, region, puuid, summoner_id, favorite_lane, sgp_server_id, person_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(puuid) DO UPDATE SET
             display_name=excluded.display_name,
+            person_id=excluded.person_id,
             game_name=excluded.game_name,
             tag_line=excluded.tag_line,
             summoner_name=excluded.summoner_name,
@@ -203,7 +261,7 @@ def insert_user(
             sgp_server_id=COALESCE(excluded.sgp_server_id, user.sgp_server_id)
         """,
         (
-            display_name,
+            clean_name,
             game_name,
             tag_line,
             summoner_name,
@@ -212,6 +270,7 @@ def insert_user(
             summoner_id,
             favorite_lane,
             sgp_server_id,
+            person_id,
         ),
     )
     row = conn.execute("SELECT id FROM user WHERE puuid = ?", (puuid,)).fetchone()
@@ -238,7 +297,15 @@ def backfill_battle_detail_user_row_ids(conn: sqlite3.Connection) -> int:
 
 
 def list_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    cur = conn.execute("SELECT * FROM user ORDER BY id")
+    ensure_person_schema(conn)
+    cur = conn.execute(
+        """
+        SELECT u.*, p.display_name AS person_name
+        FROM user u
+        LEFT JOIN person p ON p.id = u.person_id
+        ORDER BY u.id
+        """
+    )
     return [dict(r) for r in cur.fetchall()]
 
 
@@ -254,9 +321,31 @@ def get_user_sgp_server_id(conn: sqlite3.Connection, puuid: str) -> str | None:
 
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
-    cur = conn.execute("SELECT * FROM user WHERE id = ?", (user_id,))
+    ensure_person_schema(conn)
+    cur = conn.execute(
+        """
+        SELECT u.*, p.display_name AS person_name
+        FROM user u
+        LEFT JOIN person p ON p.id = u.person_id
+        WHERE u.id = ?
+        """,
+        (user_id,),
+    )
     r = cur.fetchone()
     return dict(r) if r else None
+
+
+def update_user_display_name(conn: sqlite3.Connection, user_id: int, display_name: str) -> dict[str, Any] | None:
+    ensure_person_schema(conn)
+    name = _clean_person_name(display_name)
+    if not name:
+        return None
+    person_id = ensure_person(conn, name)
+    conn.execute(
+        "UPDATE user SET display_name = ?, person_id = ? WHERE id = ?",
+        (name, person_id, int(user_id)),
+    )
+    return get_user(conn, int(user_id))
 
 
 def get_user_by_game_tag(conn: sqlite3.Connection, game_name: str, tag_line: str) -> dict[str, Any] | None:

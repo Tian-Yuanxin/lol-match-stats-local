@@ -78,6 +78,20 @@ def _battle_time_params(game_creation_from: int | None, game_creation_to: int | 
     return p
 
 
+def _person_scope_join(alias: str = "u") -> str:
+    return (
+        f"{alias}.puuid = d.puuid AND ("
+        f"{alias}.id = ? OR ("
+        f"{alias}.person_id IS NOT NULL AND "
+        f"{alias}.person_id = (SELECT person_id FROM user WHERE id = ?)"
+        f"))"
+    )
+
+
+def _person_scope_params(user_id: int) -> tuple[int, int]:
+    return (int(user_id), int(user_id))
+
+
 def _battle_table_time_where(
     include_ephemeral: bool,
     game_creation_from: int | None,
@@ -225,9 +239,9 @@ def personal_stats(
            b.game_creation, b.queue_id, b.map_id, b.game_mode, b.game_duration
     FROM battle_detail d
     JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
-    JOIN user u ON u.puuid = d.puuid AND u.id = ?
+    JOIN user u ON {_person_scope_join("u")}
     """
-    qparams = tuple(tp) + (user_id,) if tp else (user_id,)
+    qparams = tuple(tp) + _person_scope_params(user_id)
     df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {
@@ -685,10 +699,10 @@ def hero_stats(
            d.total_damage, d.gold_earned, d.vision_score, d.cs,
            b.game_duration, b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
-    JOIN user u ON u.puuid = d.puuid AND u.id = ?
     JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
+    JOIN user u ON {_person_scope_join("u")}
     """
-    qparams = tuple(tp) + (user_id,) if tp else (user_id,)
+    qparams = tuple(tp) + _person_scope_params(user_id)
     df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {
@@ -1277,10 +1291,10 @@ def personal_trends(
     SELECT d.win, b.game_creation, b.map_id, b.queue_id, b.game_mode
     FROM battle_detail d
     JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
-    JOIN user u ON u.puuid = d.puuid AND u.id = ?
+    JOIN user u ON {_person_scope_join("u")}
     ORDER BY b.game_creation ASC
     """
-    qparams = tuple(tp) + (user_id,) if tp else (user_id,)
+    qparams = tuple(tp) + _person_scope_params(user_id)
     df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
     if df.empty:
         return {"games": 0, "mode_bucket": mode_bucket, "stats_include_ephemeral": include_ephemeral}
@@ -1348,6 +1362,244 @@ def personal_trends(
         "rolling_series_tail": roll_series,
         "stats_include_ephemeral": include_ephemeral,
     }
+
+
+def personal_activity(
+    db_path: Path,
+    user_id: int,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+    recent_days: int = 7,
+) -> dict[str, Any]:
+    """个人主页活动热力图：按自然日汇总全量历史，并给出最近 N 天常用英雄。"""
+    mode_bucket = normalize_mode_arg(mode_bucket)
+    recent_days = max(1, min(int(recent_days), 60))
+    eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
+    sql = f"""
+    SELECT d.champion_id, d.champion_name, d.kills, d.deaths, d.assists,
+           d.win, d.total_damage, b.game_creation, b.map_id, b.queue_id, b.game_mode
+    FROM battle_detail d
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
+    JOIN user u ON {_person_scope_join("u")}
+    ORDER BY b.game_creation ASC
+    """
+    qparams = tuple(tp) + _person_scope_params(user_id)
+    df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
+    if df.empty:
+        return {
+            "user_id": user_id,
+            "days": [],
+            "first_date": None,
+            "last_date": None,
+            "recent_7_days": {
+                "days": recent_days,
+                "from_date": None,
+                "to_date": None,
+                "games": 0,
+                "active_days": 0,
+                "heroes": [],
+            },
+            "mode_bucket": mode_bucket,
+            "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
+            "stats_include_ephemeral": include_ephemeral,
+        }
+
+    df = _scope_df(_attach_buckets(df), mode_bucket)
+    if df.empty:
+        return {
+            "user_id": user_id,
+            "days": [],
+            "first_date": None,
+            "last_date": None,
+            "recent_7_days": {
+                "days": recent_days,
+                "from_date": None,
+                "to_date": None,
+                "games": 0,
+                "active_days": 0,
+                "heroes": [],
+            },
+            "mode_bucket": mode_bucket,
+            "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
+            "stats_include_ephemeral": include_ephemeral,
+            "message": "该玩法分类下暂无样本",
+        }
+
+    df = df.copy()
+    df["game_dt"] = pd.to_datetime(df["game_creation"], unit="ms", utc=True).dt.tz_convert("Asia/Shanghai")
+    df["game_date"] = df["game_dt"].dt.strftime("%Y-%m-%d")
+
+    days: list[dict[str, Any]] = []
+    for game_date, g in df.groupby("game_date", sort=True):
+        games = len(g)
+        wins = int(pd.to_numeric(g["win"], errors="coerce").fillna(0).sum())
+        days.append(
+            {
+                "date": str(game_date),
+                "games": games,
+                "wins": wins,
+                "losses": games - wins,
+                "kills": int(pd.to_numeric(g["kills"], errors="coerce").fillna(0).sum()),
+                "deaths": int(pd.to_numeric(g["deaths"], errors="coerce").fillna(0).sum()),
+                "assists": int(pd.to_numeric(g["assists"], errors="coerce").fillna(0).sum()),
+                "total_damage": int(pd.to_numeric(g["total_damage"], errors="coerce").fillna(0).sum()),
+            }
+        )
+
+    latest_day = df["game_dt"].max().normalize()
+    recent_from = latest_day - pd.Timedelta(days=recent_days - 1)
+    recent = df[df["game_dt"] >= recent_from].copy()
+
+    heroes: list[dict[str, Any]] = []
+    if not recent.empty:
+        for (cid, cname), g in recent.groupby(["champion_id", "champion_name"], dropna=False):
+            games = len(g)
+            wins = int(pd.to_numeric(g["win"], errors="coerce").fillna(0).sum())
+            heroes.append(
+                {
+                    "champion_id": int(cid),
+                    "champion_name": "" if pd.isna(cname) else str(cname),
+                    "games": games,
+                    "wins": wins,
+                    "win_rate": round(wins / games * 100, 2) if games else 0.0,
+                    "avg_total_damage": round(
+                        float(pd.to_numeric(g["total_damage"], errors="coerce").fillna(0).mean()), 1
+                    ),
+                    "last_game_creation": int(pd.to_numeric(g["game_creation"], errors="coerce").max()),
+                }
+            )
+        heroes.sort(key=lambda x: (x["games"], x["win_rate"], x["last_game_creation"]), reverse=True)
+
+    return {
+        "user_id": user_id,
+        "days": days,
+        "first_date": days[0]["date"] if days else None,
+        "last_date": days[-1]["date"] if days else None,
+        "recent_7_days": {
+            "days": recent_days,
+            "from_date": recent_from.strftime("%Y-%m-%d"),
+            "to_date": latest_day.strftime("%Y-%m-%d"),
+            "games": int(len(recent)),
+            "active_days": int(recent["game_date"].nunique()) if not recent.empty else 0,
+            "heroes": heroes[:5],
+        },
+        "mode_bucket": mode_bucket,
+        "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
+        "stats_include_ephemeral": include_ephemeral,
+    }
+
+
+def personal_recent_matches(
+    db_path: Path,
+    user_id: int,
+    mode_bucket: str = "all",
+    *,
+    include_ephemeral: bool = False,
+    limit: int = 40,
+    game_creation_from: int | None = None,
+    game_creation_to: int | None = None,
+) -> dict[str, Any]:
+    """个人主页最近对局轻量摘要：只返回当前玩家行，不返回全局 10 人明细。"""
+    mode_bucket = normalize_mode_arg(mode_bucket)
+    limit = max(1, min(int(limit), 100))
+    eph = _battle_ephemeral_join(include_ephemeral)
+    tfrag = _battle_join_time_sql(game_creation_from, game_creation_to, "b")
+    tp = _battle_time_params(game_creation_from, game_creation_to)
+    sql = f"""
+    SELECT
+      b.id AS battle_internal_id, b.game_id, b.game_creation, b.queue_id, b.game_mode,
+      b.map_id, b.game_duration, b.platform_id,
+      d.id AS detail_id, d.user_row_id, d.puuid, d.summoner_display,
+      d.champion_id, d.champion_name, d.team_id, d.lane_cn,
+      d.kills, d.deaths, d.assists, d.gold_earned, d.cs, d.win,
+      d.vision_score, d.total_damage, d.total_player_score, d.total_score_rank,
+      d.team_kills, d.kill_participation, d.is_mvp_approx
+    FROM battle_detail d
+    JOIN battle b ON b.id = d.battle_id{eph}{tfrag}
+    JOIN user u ON {_person_scope_join("u")}
+    ORDER BY b.game_creation DESC
+    """
+    qparams = tuple(tp) + _person_scope_params(user_id)
+    df = pd.read_sql_query(sql, _conn(db_path), params=qparams)
+    df = _scope_df(_attach_buckets(df), mode_bucket)
+    if df.empty:
+        return {
+            "user_id": user_id,
+            "items": [],
+            "limit": limit,
+            "mode_bucket": mode_bucket,
+            "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
+            "stats_include_ephemeral": include_ephemeral,
+        }
+
+    items: list[dict[str, Any]] = []
+    for row in df.head(limit).to_dict(orient="records"):
+        battle = {
+            "id": _json_int(row.get("battle_internal_id")),
+            "game_id": _json_int(row.get("game_id")),
+            "game_creation": _json_int(row.get("game_creation")),
+            "queue_id": _json_int(row.get("queue_id")),
+            "game_mode": _json_str(row.get("game_mode")),
+            "map_id": _json_int(row.get("map_id")),
+            "game_duration": _json_int(row.get("game_duration")),
+            "platform_id": _json_str(row.get("platform_id")),
+        }
+        focus_participant = {
+            "id": _json_int(row.get("detail_id")),
+            "user_row_id": _json_int(row.get("user_row_id")),
+            "puuid": _json_str(row.get("puuid")),
+            "summoner_display": _json_str(row.get("summoner_display")),
+            "champion_id": _json_int(row.get("champion_id")),
+            "champion_name": _json_str(row.get("champion_name")),
+            "team_id": _json_int(row.get("team_id")),
+            "lane_cn": _json_str(row.get("lane_cn")),
+            "kills": _json_int(row.get("kills")),
+            "deaths": _json_int(row.get("deaths")),
+            "assists": _json_int(row.get("assists")),
+            "gold_earned": _json_int(row.get("gold_earned")),
+            "cs": _json_int(row.get("cs")),
+            "win": _json_int(row.get("win")),
+            "vision_score": _json_int(row.get("vision_score")),
+            "total_damage": _json_int(row.get("total_damage")),
+            "total_player_score": _json_float(row.get("total_player_score")),
+            "total_score_rank": _json_int(row.get("total_score_rank")),
+            "team_kills": _json_int(row.get("team_kills")),
+            "kill_participation": _json_float(row.get("kill_participation")),
+            "is_mvp_approx": _json_int(row.get("is_mvp_approx")),
+        }
+        items.append({"battle": battle, "focus_participant": focus_participant})
+
+    return {
+        "user_id": user_id,
+        "items": items,
+        "limit": limit,
+        "mode_bucket": mode_bucket,
+        "mode_label": MODE_BUCKET_LABELS.get(mode_bucket, mode_bucket),
+        "stats_include_ephemeral": include_ephemeral,
+    }
+
+
+def _json_int(value: Any) -> int | None:
+    if value is None or pd.isna(value):
+        return None
+    return int(value)
+
+
+def _json_float(value: Any) -> float | None:
+    if value is None or pd.isna(value):
+        return None
+    return float(value)
+
+
+def _json_str(value: Any) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    return str(value)
 
 
 def duo_same_team_stats(

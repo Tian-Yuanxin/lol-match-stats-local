@@ -12,6 +12,7 @@ const STATS_INCLUDE_EPHEMERAL_KEY = 'lol_stats_include_ephemeral'
 const STATS_TIME_FROM_KEY = 'lol_stats_game_creation_from'
 const STATS_TIME_TO_KEY = 'lol_stats_game_creation_to'
 const ACTOR_KEY = 'lol_stats_actor'
+const ACTOR_USER_ID_KEY = 'lol_stats_actor_user_id'
 
 export function getCurrentActor() {
   try {
@@ -21,11 +22,28 @@ export function getCurrentActor() {
   }
 }
 
+export function getCurrentActorUserId() {
+  try {
+    const value = Number(localStorage.getItem(ACTOR_USER_ID_KEY) || 0)
+    return Number.isFinite(value) && value > 0 ? value : 0
+  } catch {
+    return 0
+  }
+}
+
+export function getCurrentActorIdentity() {
+  return {
+    user_id: getCurrentActorUserId(),
+    actor: getCurrentActor()
+  }
+}
+
 export function setCurrentActor(actor) {
   const value = String(actor || '').trim().slice(0, 80)
   try {
     if (value) localStorage.setItem(ACTOR_KEY, value)
     else localStorage.removeItem(ACTOR_KEY)
+    localStorage.removeItem(ACTOR_USER_ID_KEY)
     window.dispatchEvent(new CustomEvent('lol-stats-actor-changed', { detail: { actor: value } }))
   } catch {
     /* ignore */
@@ -33,11 +51,35 @@ export function setCurrentActor(actor) {
   return value
 }
 
+export function setCurrentActorIdentity(user) {
+  const userId = Number(user?.id || user?.user_id || 0)
+  const actor = String(user?.person_name || user?.display_name || user?.actor || '').trim().slice(0, 80)
+  const validUserId = Number.isFinite(userId) && userId > 0 ? Math.floor(userId) : 0
+  try {
+    if (validUserId && actor) {
+      localStorage.setItem(ACTOR_USER_ID_KEY, String(validUserId))
+      localStorage.setItem(ACTOR_KEY, actor)
+    } else {
+      localStorage.removeItem(ACTOR_USER_ID_KEY)
+      localStorage.removeItem(ACTOR_KEY)
+    }
+    window.dispatchEvent(new CustomEvent('lol-stats-actor-changed', { detail: { actor, user_id: validUserId } }))
+  } catch {
+    /* ignore */
+  }
+  return { user_id: validUserId, actor }
+}
+
 http.interceptors.request.use((config) => {
   const actor = getCurrentActor()
+  const actorUserId = getCurrentActorUserId()
   if (actor) {
     config.headers = config.headers || {}
     config.headers['X-Lol-Stats-User'] = actor
+  }
+  if (actorUserId) {
+    config.headers = config.headers || {}
+    config.headers['X-Lol-Stats-User-Id'] = String(actorUserId)
   }
   return config
 })
@@ -147,6 +189,11 @@ export async function createUser(body) {
   return data
 }
 
+export async function updateUser(id, body) {
+  const { data } = await http.patch(`/users/${id}`, body || {})
+  return data
+}
+
 export async function createActivityLog(body) {
   const { data } = await http.post('/activity/log', body || {})
   return data
@@ -210,6 +257,16 @@ export async function userTrends(query, extra = {}) {
     return data
   }
   const { data } = await http.get('/users/trends', { params: { ...query, ...params } })
+  return data
+}
+
+export async function userActivity(userId, extra = {}) {
+  const { data } = await http.get(`/users/${userId}/activity`, { params: extra })
+  return data
+}
+
+export async function userRecentMatches(userId, limit = 40, extra = {}) {
+  const { data } = await http.get(`/users/${userId}/recent-matches`, { params: { limit, ...extra } })
   return data
 }
 

@@ -93,6 +93,7 @@
       </button>
     </div>
 
+    <Transition name="mhc-panel-reveal">
     <div v-if="expanded" class="mhc-panel">
       <div class="mhc-tabs" role="tablist">
         <button type="button" role="tab" :aria-selected="expandTab === 'overview'" :class="{ active: expandTab === 'overview' }" @click="expandTab = 'overview'">
@@ -238,6 +239,7 @@
         </div>
       </div>
     </div>
+    </Transition>
   </article>
 </template>
 
@@ -563,7 +565,9 @@ function perkRowIds(st) {
     linear-gradient(34deg, var(--tone-rim), rgba(255, 255, 255, 0) 38%, rgba(166, 132, 55, 0.08));
   box-shadow:
     inset 4px 0 0 var(--tone-strip),
-    0 20px 52px rgba(38, 48, 64, var(--scroll-card-shadow-alpha)),
+    18px 30px 92px -40px rgba(38, 48, 64, var(--scroll-card-shadow-alpha)),
+    -10px 18px 58px -46px rgba(38, 48, 64, 0.09),
+    0 4px 16px -10px rgba(31, 47, 69, 0.1),
     0 0 0 1px rgba(31, 47, 69, 0.1),
     var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9));
   backdrop-filter: blur(38px) saturate(1.72) contrast(1.06) brightness(1.03);
@@ -617,7 +621,9 @@ function perkRowIds(st) {
   border-color: rgba(255, 255, 255, 0.95);
   box-shadow:
     inset 4px 0 0 var(--tone-strip),
-    0 24px 64px rgba(38, 48, 64, 0.18),
+    22px 36px 108px -42px rgba(38, 48, 64, 0.2),
+    -12px 22px 68px -50px rgba(38, 48, 64, 0.1),
+    0 5px 18px -10px rgba(31, 47, 69, 0.11),
     0 0 0 1px var(--tone-rim),
     var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.9));
   transform: translateY(-1px);
@@ -829,11 +835,34 @@ function perkRowIds(st) {
 .mhc-panel {
   border-top: 1px solid rgba(52, 67, 86, 0.1);
   padding: 0 0 14px;
+  overflow: hidden;
   background:
     linear-gradient(180deg, rgba(248, 251, 254, 0.7), rgba(255, 255, 255, 0.36)),
     rgba(246, 249, 252, 0.5);
   backdrop-filter: blur(24px) saturate(1.35);
   -webkit-backdrop-filter: blur(24px) saturate(1.35);
+}
+
+.mhc-panel-reveal-enter-active,
+.mhc-panel-reveal-leave-active {
+  transition:
+    opacity 220ms ease,
+    transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    clip-path 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mhc-panel-reveal-enter-from,
+.mhc-panel-reveal-leave-to {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.992);
+  clip-path: inset(0 0 100% 0 round 0 0 8px 8px);
+}
+
+.mhc-panel-reveal-enter-to,
+.mhc-panel-reveal-leave-from {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  clip-path: inset(0 0 0 0 round 0 0 8px 8px);
 }
 
 .mhc-tabs {
@@ -1037,6 +1066,8 @@ function perkRowIds(st) {
 .bar-fill {
   height: 100%;
   border-radius: 3px;
+  transform-origin: left center;
+  animation: mhcBarFill 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   transition: width 0.2s ease;
 }
 
@@ -1046,6 +1077,17 @@ function perkRowIds(st) {
 
 .bar-fill.taken {
   background: linear-gradient(90deg, #2563eb, #60a5fa);
+}
+
+@keyframes mhcBarFill {
+  from {
+    transform: scaleX(0);
+    opacity: 0.42;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
 }
 
 .ov-items {

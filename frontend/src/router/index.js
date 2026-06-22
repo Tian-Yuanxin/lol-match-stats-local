@@ -1,25 +1,28 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import Home from '../views/Home.vue'
-import Users from '../views/Users.vue'
-import Sync from '../views/Sync.vue'
-import Personal from '../views/Personal.vue'
-import Rankings from '../views/Rankings.vue'
-import Heroes from '../views/Heroes.vue'
-import Party from '../views/Party.vue'
-import Battles from '../views/Battles.vue'
-import Fun from '../views/Fun.vue'
-import Lanes from '../views/Lanes.vue'
-import RandomDraft from '../views/RandomDraft.vue'
-import Agent from '../views/Agent.vue'
-import ShareView from '../views/ShareView.vue'
-import ActivityLogs from '../views/ActivityLogs.vue'
-import NightReport from '../views/NightReport.vue'
+
+const Home = () => import('../views/Home.vue')
+const Me = () => import('../views/Me.vue')
+const Users = () => import('../views/Users.vue')
+const Sync = () => import('../views/Sync.vue')
+const Personal = () => import('../views/Personal.vue')
+const Rankings = () => import('../views/Rankings.vue')
+const Heroes = () => import('../views/Heroes.vue')
+const Party = () => import('../views/Party.vue')
+const Battles = () => import('../views/Battles.vue')
+const Fun = () => import('../views/Fun.vue')
+const Lanes = () => import('../views/Lanes.vue')
+const RandomDraft = () => import('../views/RandomDraft.vue')
+const Agent = () => import('../views/Agent.vue')
+const ShareView = () => import('../views/ShareView.vue')
+const ActivityLogs = () => import('../views/ActivityLogs.vue')
+const NightReport = () => import('../views/NightReport.vue')
 
 export default createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'home', component: Home },
-    { path: '/users', name: 'users', component: Users },
+    { path: '/me', name: 'me', component: Me },
+    { path: '/users', name: 'users', component: Users, meta: { allowAnonymous: true } },
     { path: '/sync', name: 'sync', component: Sync },
     { path: '/personal', name: 'personal', component: Personal },
     { path: '/rankings', name: 'rankings', component: Rankings },

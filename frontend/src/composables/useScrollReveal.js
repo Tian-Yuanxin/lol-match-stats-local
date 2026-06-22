@@ -5,6 +5,7 @@ const DEFAULT_REVEAL_CONFIG = {
   rootMargin: '0px 0px -8% 0px',
   threshold: 0.12
 }
+const SCROLL_LINKED_REVEAL_MODES = new Set(['slide-right', 'slide-left', 'rise', 'spotlight'])
 
 export function useScrollReveal(rootRef = null) {
   const observers = new Map()
@@ -45,7 +46,33 @@ export function useScrollReveal(rootRef = null) {
   }
 
   function getRevealMode(el) {
-    return el.dataset.reveal === 'slide-right' ? 'slide-right' : 'default'
+    const mode = el.dataset.reveal || ''
+    return SCROLL_LINKED_REVEAL_MODES.has(mode) ? mode : 'default'
+  }
+
+  function isScrollLinkedMode(mode) {
+    return SCROLL_LINKED_REVEAL_MODES.has(mode)
+  }
+
+  function scrollLinkedTransform(mode, state) {
+    const { isMobile, offset, scale, depth } = state
+    if (isMobile) {
+      return `translate3d(0, ${offset.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`
+    }
+
+    if (mode === 'slide-left') {
+      return `translate3d(${-offset.toFixed(1)}px, ${(offset * 0.08).toFixed(1)}px, 0) rotateY(${(depth * 1.4).toFixed(2)}deg) scale(${scale.toFixed(3)})`
+    }
+
+    if (mode === 'rise') {
+      return `translate3d(0, ${(offset * 0.74).toFixed(1)}px, 0) rotateX(${(depth * 1.2).toFixed(2)}deg) scale(${(1 - depth * 0.024).toFixed(3)})`
+    }
+
+    if (mode === 'spotlight') {
+      return `translate3d(calc(var(--reveal-side, 1) * ${(offset * 0.46).toFixed(1)}px), ${(offset * 0.18).toFixed(1)}px, 0) rotateZ(calc(var(--reveal-side, 1) * ${(depth * -1.1).toFixed(2)}deg)) scale(${(1 - depth * 0.018).toFixed(3)})`
+    }
+
+    return `translate3d(${offset.toFixed(1)}px, ${(offset * 0.04).toFixed(1)}px, 0) rotateY(${(depth * -1.2).toFixed(2)}deg) scale(${scale.toFixed(3)})`
   }
 
   function getObserver() {
@@ -74,6 +101,7 @@ export function useScrollReveal(rootRef = null) {
     el.style.removeProperty('--scroll-reveal-sheen-position')
     el.style.removeProperty('--scroll-reveal-lens-position')
     el.style.removeProperty('--scroll-card-shadow-alpha')
+    el.style.removeProperty('--scroll-reveal-origin')
   }
 
   function updateScrollLinkedReveal() {
@@ -117,24 +145,27 @@ export function useScrollReveal(rootRef = null) {
       const offset = travel * (1 - progress)
       const scale = 1 - depth * (isMobile ? 0.01 : 0.018)
       const blur = isMobile ? 0 : depth * 0.9
-      const x = isMobile ? 0 : offset
-      const y = isMobile ? offset : 0
       const opacity = minOpacity + (1 - minOpacity) * progress
-      const sheen = 0.42 + Math.sin(progress * Math.PI) * 0.34
-      const sheenX = -18 + progress * 118
-      const sheenY = 8 + progress * 42
-      const lensX = 18 + progress * 54
-      const lensY = 0 + progress * 34
+      const mode = getRevealMode(el)
+      const fromLeft = mode === 'slide-left'
+      const fromBottom = mode === 'rise'
+      const spotlight = mode === 'spotlight'
+      const sheen = 0.38 + Math.sin(progress * Math.PI) * (fromBottom ? 0.28 : 0.34)
+      const sheenX = fromBottom ? 50 : fromLeft ? 118 - progress * 116 : -18 + progress * 118
+      const sheenY = fromBottom ? 104 - progress * 88 : spotlight ? 18 + progress * 46 : 8 + progress * 42
+      const lensX = fromBottom ? 50 : fromLeft ? 82 - progress * 52 : 18 + progress * 54
+      const lensY = fromBottom ? 78 - progress * 58 : 0 + progress * 34
       const shadowAlpha = isMobile ? 0.12 : 0.07 + progress * 0.09
 
       el.classList.toggle('is-visible', rawProgress >= 0.98)
       el.style.setProperty('--scroll-reveal-opacity', opacity.toFixed(3))
-      el.style.setProperty('--scroll-reveal-transform', `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`)
+      el.style.setProperty('--scroll-reveal-transform', scrollLinkedTransform(mode, { isMobile, offset, scale, depth }))
       el.style.setProperty('--scroll-reveal-filter', `saturate(${(0.96 + progress * 0.05).toFixed(3)}) blur(${blur.toFixed(2)}px)`)
       el.style.setProperty('--scroll-reveal-sheen-opacity', sheen.toFixed(3))
       el.style.setProperty('--scroll-reveal-sheen-position', `${sheenX.toFixed(1)}% ${sheenY.toFixed(1)}%`)
       el.style.setProperty('--scroll-reveal-lens-position', `${lensX.toFixed(1)}% ${lensY.toFixed(1)}%`)
       el.style.setProperty('--scroll-card-shadow-alpha', shadowAlpha.toFixed(3))
+      el.style.setProperty('--scroll-reveal-origin', fromLeft ? '28% 50%' : fromBottom ? '50% 86%' : spotlight ? '50% 50%' : '72% 50%')
     })
   }
 
@@ -164,7 +195,7 @@ export function useScrollReveal(rootRef = null) {
       return
     }
 
-    const activeScrollItems = new Set(allItems.filter((el) => getRevealMode(el) === 'slide-right'))
+    const activeScrollItems = new Set(allItems.filter((el) => isScrollLinkedMode(getRevealMode(el))))
     scrollLinkedItems.forEach((el) => {
       if (!activeScrollItems.has(el) || !document.documentElement.contains(el)) {
         scrollLinkedItems.delete(el)
@@ -180,7 +211,7 @@ export function useScrollReveal(rootRef = null) {
       scheduleScrollLinkedReveal()
     }
 
-    const items = allItems.filter((el) => getRevealMode(el) !== 'slide-right' && !el.classList.contains('is-visible'))
+    const items = allItems.filter((el) => !isScrollLinkedMode(getRevealMode(el)) && !el.classList.contains('is-visible'))
     items.forEach((el, i) => {
       if (!el.style.getPropertyValue('--reveal-delay')) {
         el.style.setProperty('--reveal-delay', `${Math.min(i, 6) * 55}ms`)

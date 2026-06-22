@@ -45,6 +45,15 @@ class NightReportApiTests(unittest.TestCase):
             "awards": [{"title": "稳健担当", "winner": "Alice", "reason": "少送多做事"}],
             "player_spotlights": [{"player": "Bob", "title": "节奏发动机", "body": "到处都有他。"}],
             "closing": {"title": "今晚收工", "body": "明天继续。"},
+            "evidence": [
+                {
+                    "anchor_key": "award:0",
+                    "label": "KDA",
+                    "value": "8/2/10",
+                    "detail": "来自 stats_battles_rich",
+                    "source": "stats_battles_rich",
+                }
+            ],
         }
         calls = []
 
@@ -77,6 +86,7 @@ class NightReportApiTests(unittest.TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["data"]["schema_version"], 1)
         self.assertEqual(body["data"]["hero"]["title"], "今晚峡谷年报")
+        self.assertEqual(body["data"]["evidence"][0]["anchor_key"], "award:0")
         self.assertEqual(body["debug_rounds"], [{"round": 0}])
         self.assertEqual(calls[0]["kwargs"]["time_range_override"]["mode"], "sr_like")
         system_prompt = calls[0]["kwargs"]["system_prompt"]

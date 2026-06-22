@@ -42,6 +42,15 @@ class SavedNightReportApiTests(unittest.TestCase):
             "awards": [{"title": "MVP", "winner": "Alice", "reason": "稳定发挥"}],
             "player_spotlights": [{"player": "Bob", "title": "节奏点", "body": "到处都有他"}],
             "closing": {"title": "收工", "body": "明天继续"},
+            "evidence": [
+                {
+                    "anchor_key": "timeline:0",
+                    "label": "战绩",
+                    "value": "21:10 第一局",
+                    "detail": "来自 stats_battles_rich",
+                    "source": "stats_battles_rich",
+                }
+            ],
         }
 
     def test_save_list_and_read_night_report(self) -> None:
@@ -81,6 +90,7 @@ class SavedNightReportApiTests(unittest.TestCase):
         detail = detail_res.get_json()["data"]["report"]
         self.assertEqual(detail["id"], saved["id"])
         self.assertEqual(detail["data"]["timeline"][0]["title"], "第一局")
+        self.assertEqual(detail["data"]["evidence"][0]["anchor_key"], "timeline:0")
 
     def test_add_comment_to_night_report_anchor(self) -> None:
         create_res = self.client.post(

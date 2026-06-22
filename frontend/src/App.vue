@@ -2,6 +2,28 @@
   <div class="layout" :class="{ 'layout-minimal': minimalLayout }">
     <div v-if="needsActor" class="login-gate">
       <div class="card login-card">
+        <h1>选择使用者</h1>
+        <p class="muted">从玩家管理中已添加的玩家里选择一个，用于区分日志和评论。</p>
+        <div class="login-row">
+          <select
+            v-model.number="selectedActorUserId"
+            class="login-input"
+            autofocus
+            @keyup.enter="saveActor"
+          >
+            <option :value="0" disabled>{{ actorUsers.length ? '选择已添加玩家' : '暂无已添加玩家' }}</option>
+            <option v-for="user in actorUsers" :key="user.id" :value="Number(user.id)">
+              {{ userOptionLabel(user) }}
+            </option>
+          </select>
+          <button type="button" :disabled="!selectedActorUserId" @click="saveActor">进入</button>
+        </div>
+        <RouterLink class="login-users-link" to="/users">去玩家管理添加玩家</RouterLink>
+      </div>
+    </div>
+
+    <div v-if="false && needsActor" class="login-gate">
+      <div class="card login-card">
         <h1>填写使用者</h1>
         <p class="muted">用于区分日志记录，不需要密码。</p>
         <div class="login-row">
@@ -105,11 +127,18 @@
             <div class="actor-control">
               <button type="button" class="actor-chip" @click="actorPanelOpen = !actorPanelOpen">
                 <span>使用者</span>
-                <strong>{{ currentActor }}</strong>
+                <strong>{{ currentActor || '未选择' }}</strong>
               </button>
               <Transition name="popover">
                 <div v-if="actorPanelOpen" class="actor-panel">
+                  <select v-model.number="selectedActorUserId" class="identity-input" @keyup.enter="saveActor">
+                    <option :value="0" disabled>{{ actorUsers.length ? '选择已添加玩家' : '暂无已添加玩家' }}</option>
+                    <option v-for="user in actorUsers" :key="user.id" :value="Number(user.id)">
+                      {{ userOptionLabel(user) }}
+                    </option>
+                  </select>
                   <input
+                    v-if="false"
                     v-model="actorDraft"
                     class="identity-input"
                     type="text"
@@ -135,11 +164,13 @@
 
 <script setup>
 import { computed, ref, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   createActivityLog,
   getCurrentActor,
-  setCurrentActor,
+  getCurrentActorUserId,
+  listUsers,
+  setCurrentActorIdentity,
   statsTimeRangeFromStorage,
   statsTimeRangeToStorage
 } from './api/http'
@@ -180,6 +211,7 @@ const navGroups = [
   {
     label: '数据',
     items: [
+      { to: '/me', label: '个人主页' },
       { to: '/', label: '总览' },
       { to: '/personal', label: '个人数据' },
       { to: '/rankings', label: '排行榜' },
@@ -209,6 +241,7 @@ const navGroups = [
 ]
 
 const route = useRoute()
+const router = useRouter()
 const minimalLayout = computed(() => route.meta?.minimalLayout === true)
 const routeTitle = computed(() => {
   if (route.name === 'night-report-share') return '今晚报告'
@@ -220,10 +253,13 @@ const fromLocal = ref('')
 const toLocal = ref('')
 const timePanelOpen = ref(false)
 const actorPanelOpen = ref(false)
-const currentActor = ref(getCurrentActor())
+const currentActorUserId = ref(getCurrentActorUserId())
+const currentActor = ref(currentActorUserId.value ? getCurrentActor() : '')
 const actorDraft = ref(currentActor.value)
+const actorUsers = ref([])
+const selectedActorUserId = ref(currentActorUserId.value || 0)
 const motionMode = ref(readMotionMode())
-const needsActor = computed(() => !currentActor.value && route.meta?.allowAnonymous !== true)
+const needsActor = computed(() => !currentActorUserId.value && route.meta?.allowAnonymous !== true)
 
 applyMotionMode(motionMode.value)
 
@@ -277,29 +313,63 @@ function clearRange() {
   timePanelOpen.value = false
 }
 
-async function saveActor() {
-  const actor = setCurrentActor(actorDraft.value)
-  currentActor.value = actor
-  actorDraft.value = actor
-  actorPanelOpen.value = false
-  if (!actor) return
+function findActorUser(userId) {
+  const id = Number(userId || 0)
+  return actorUsers.value.find((user) => Number(user.id) === id) || null
+}
+
+function userOptionLabel(user) {
+  const person = user?.person_name || user?.display_name || '未命名'
+  const game = [user?.game_name || user?.summoner_name || '', user?.tag_line ? `#${user.tag_line}` : ''].join('').trim()
+  return game ? `${person} · ${game}` : person
+}
+
+function applyActorIdentity(user) {
+  const identity = setCurrentActorIdentity(user)
+  currentActorUserId.value = identity.user_id
+  currentActor.value = identity.actor
+  actorDraft.value = identity.actor
+  selectedActorUserId.value = identity.user_id || 0
+  return identity
+}
+
+async function loadActorUsers() {
   try {
-    await createActivityLog({ action: 'login', detail: { actor } })
+    const res = await listUsers()
+    actorUsers.value = res.ok ? res.data || [] : []
+    const current = currentActorUserId.value ? findActorUser(currentActorUserId.value) : null
+    if (current) applyActorIdentity(current)
+  } catch {
+    actorUsers.value = []
+  }
+}
+
+async function saveActor() {
+  const user = findActorUser(selectedActorUserId.value)
+  if (!user) return
+  const shouldEnterPersonalHome = needsActor.value || route.path === '/'
+  const identity = applyActorIdentity(user)
+  actorPanelOpen.value = false
+  if (!identity.actor) return
+  try {
+    await createActivityLog({ action: 'login', detail: { actor: identity.actor, user_id: identity.user_id } })
   } catch {
     /* ignore */
+  }
+  if (shouldEnterPersonalHome) {
+    router.push('/me').catch(() => {})
   }
 }
 
 async function clearActor() {
   const actor = currentActor.value
+  const userId = currentActorUserId.value
   try {
-    if (actor) await createActivityLog({ action: 'logout', detail: { actor } })
+    if (actor) await createActivityLog({ action: 'logout', detail: { actor, user_id: userId } })
   } catch {
     /* ignore */
   }
-  setCurrentActor('')
-  currentActor.value = ''
-  actorDraft.value = ''
+  applyActorIdentity(null)
   actorPanelOpen.value = false
 }
 
@@ -359,7 +429,10 @@ function presetLast24h() {
   applyRange()
 }
 
-onMounted(loadRangeInputs)
+onMounted(() => {
+  loadRangeInputs()
+  loadActorUsers()
+})
 </script>
 
 <style scoped>
@@ -803,6 +876,14 @@ onMounted(loadRangeInputs)
 
 .login-input {
   flex: 1 1 220px;
+}
+
+.login-users-link {
+  display: inline-flex;
+  margin-top: 12px;
+  color: var(--button-ink, #245b86);
+  font-size: 13px;
+  font-weight: 800;
 }
 
 .popover-enter-active,

@@ -1,6 +1,15 @@
 <template>
-  <div ref="viewEl" class="night-page" :class="{ 'is-shared-view': isSharedView }">
-    <section class="night-console card" data-reveal>
+  <div ref="viewEl" class="night-page" :class="{ 'is-shared-view': isSharedView, 'is-presentation-mode': isPresentationMode }">
+    <button
+      v-if="isPresentationMode && !isSharedView"
+      type="button"
+      class="night-exit-share"
+      @click="exitPresentationMode"
+    >
+      退出分享模式
+    </button>
+
+    <section v-if="!isPresentationMode || !report" class="night-console card" data-reveal>
       <div class="night-console-copy">
         <p class="night-kicker">{{ isSharedView ? 'Shared Recap' : 'Tonight Recap' }}</p>
         <h1>{{ isSharedView ? '分享的今晚报告' : '今晚报告' }}</h1>
@@ -27,6 +36,9 @@
         <button type="button" class="ghost" :disabled="loading || !report || copying" @click="copyReportImage">
           {{ copying ? '生成图片中' : '复制截图' }}
         </button>
+        <button type="button" class="ghost" :disabled="!report" @click="enterPresentationMode">
+          分享模式
+        </button>
         <button type="button" class="ghost" :disabled="!report" @click="commentsVisible = !commentsVisible">
           {{ commentsVisible ? '隐藏评论' : '显示评论' }}
         </button>
@@ -49,7 +61,7 @@
 
       <div v-if="saveStatusLabel || shareLink || copyTip" class="night-status">
         <span v-if="saveStatusLabel">{{ saveStatusLabel }}</span>
-        <a v-if="shareLink" :href="shareLink" target="_blank" rel="noreferrer">{{ shareLink }}</a>
+        <a v-if="shareLink" :href="presentationLink || shareLink" target="_blank" rel="noreferrer">{{ presentationLink || shareLink }}</a>
         <span v-if="copyTip">{{ copyTip }}</span>
       </div>
     </section>
@@ -58,37 +70,62 @@
 
     <Transition name="diary-pop">
       <div v-if="!isSharedView && diaryOpen" class="night-diary-backdrop" @click.self="diaryOpen = false">
-        <aside class="night-diary night-diary-popover" aria-label="历史报告日期目录">
+        <aside class="night-diary night-diary-popover" aria-label="历史报告封面墙">
           <div class="night-diary-head">
-            <p class="night-kicker">Diary</p>
-            <h2>报告日记</h2>
-            <small>{{ history.length ? `${history.length} 份已保存报告` : '生成后会自动保存在这里' }}</small>
+            <div>
+              <p class="night-kicker">Diary Shelf</p>
+              <h2>报告封面墙</h2>
+              <small>{{ history.length ? `${history.length} 份已保存报告` : '生成后会自动保存在这里' }}</small>
+            </div>
+            <button type="button" class="night-diary-close" aria-label="关闭报告日记" @click="diaryOpen = false">×</button>
           </div>
 
-          <div v-if="diaryGroups.length" class="night-diary-groups">
-            <section v-for="group in diaryGroups" :key="group.key" class="night-diary-day">
-              <div class="night-diary-date">
+          <div v-if="history.length" class="night-diary-tools">
+            <label class="night-diary-search">
+              <span>查找</span>
+              <input v-model="diarySearch" type="search" placeholder="标题、日期、玩家" />
+            </label>
+            <label class="night-diary-filter">
+              <span>玩法</span>
+              <select v-model="diaryMode">
+                <option value="all">全部</option>
+                <option v-for="m in diaryModeOptions" :key="m.value" :value="m.value">
+                  {{ m.label }}
+                </option>
+              </select>
+            </label>
+          </div>
+
+          <div v-if="diaryMonthGroups.length" class="night-diary-shelf">
+            <section v-for="group in diaryMonthGroups" :key="group.key" class="night-diary-month">
+              <div class="night-diary-month-head">
                 <strong>{{ group.label }}</strong>
-                <span>{{ group.items.length }} 篇</span>
+                <span>{{ group.items.length }} 份</span>
               </div>
-              <button
-                v-for="item in group.items"
-                :key="item.id"
-                type="button"
-                class="night-diary-entry"
-                :class="{ active: String(item.id) === String(selectedHistoryId) }"
-                :disabled="loading"
-                @click="selectHistory(item.id)"
-              >
-                <span>{{ diaryEntryTime(item) }}</span>
-                <strong>{{ item.title || '今晚报告' }}</strong>
-                <small>{{ diaryEntryScope(item) }}</small>
-              </button>
+              <div class="night-cover-grid">
+                <button
+                  v-for="(item, index) in group.items"
+                  :key="item.id"
+                  type="button"
+                  class="night-diary-cover"
+                  :class="[diaryCoverToneClass(item), { active: String(item.id) === String(selectedHistoryId) }]"
+                  :style="diaryCoverStyle(item, index)"
+                  :disabled="loading"
+                  @click="selectHistory(item.id)"
+                >
+                  <span class="cover-kicker">{{ diaryReportModeLabel(item) }}</span>
+                  <span class="cover-date">{{ diaryCoverDate(item) }}</span>
+                  <span class="cover-weekday">{{ diaryCoverWeekday(item) }}</span>
+                  <strong>{{ diaryCoverTitle(item) }}</strong>
+                  <p>{{ diaryCoverLine(item) }}</p>
+                  <small>{{ diaryEntryScope(item) }}</small>
+                </button>
+              </div>
             </section>
           </div>
 
           <div v-else class="night-diary-empty">
-            <p>还没有历史报告。生成第一份后，这里会按日期变成报告日记。</p>
+            <p>{{ history.length ? '没有找到匹配的报告。' : '还没有历史报告。生成第一份后，这里会变成按月份排列的报告封面墙。' }}</p>
           </div>
         </aside>
       </div>
@@ -120,6 +157,20 @@
             <small>{{ formatCreatedAt(savedMeta?.created_at) }}</small>
           </div>
 
+          <nav v-if="reportChapters.length" class="night-chapter-rail" aria-label="报告章节" data-reveal>
+            <button
+              v-for="(chapter, i) in reportChapters"
+              :key="chapter.anchor"
+              type="button"
+              :style="{ '--chapter-i': i }"
+              @click="scrollToChapter(chapter.anchor)"
+            >
+              <span>{{ pad(i + 1) }}</span>
+              <strong>{{ chapter.title }}</strong>
+              <small>{{ chapter.caption }}</small>
+            </button>
+          </nav>
+
           <div v-if="commentsVisible && comments.length" class="night-danmaku-layer" aria-label="评论弹幕">
             <div
               v-for="(item, index) in comments"
@@ -133,7 +184,7 @@
             </div>
           </div>
 
-          <div class="night-hero" data-reveal data-anchor="hero">
+          <div class="night-hero" data-reveal data-anchor="hero" data-section-anchor="hero">
             <button type="button" class="comment-pin" @click="openComment('hero', hero.title || '开场总结')">
               {{ pinLabel('hero') }}
             </button>
@@ -143,12 +194,12 @@
             <StickerLayer anchor-key="hero" />
           </div>
 
-          <div v-if="summaryMetrics.length" class="night-metrics">
+          <div v-if="summaryMetrics.length" class="night-metrics" data-section-anchor="metrics">
             <article
               v-for="(item, i) in summaryMetrics"
               :key="`${item.label}-${i}`"
               class="night-metric"
-              :style="{ '--reveal-delay': `${i * 55}ms` }"
+              :style="metricStyle(i)"
               data-reveal
             >
               <span>{{ item.label }}</span>
@@ -157,19 +208,24 @@
             </article>
           </div>
 
-          <div v-if="emptyState.title || emptyState.body" class="night-empty-state" data-reveal="slide-right">
+          <div v-if="emptyState.title || emptyState.body" class="night-empty-state" data-reveal="rise">
             <h3>{{ emptyState.title || '今晚样本不足' }}</h3>
             <p>{{ emptyState.body || '先同步几局战绩，再回来生成报告。' }}</p>
           </div>
 
-          <section v-if="timeline.length" class="night-story">
+          <section v-if="timeline.length" class="night-story" data-section-anchor="timeline">
+            <div class="night-section-head night-story-head" data-reveal>
+              <p class="night-kicker">Timeline</p>
+              <h3>今晚时间线</h3>
+            </div>
             <div class="night-track" aria-hidden="true"></div>
             <article
               v-for="(item, i) in timeline"
               :key="`${item.title}-${i}`"
               class="night-story-card"
               :class="toneClass(item.tone)"
-              data-reveal="slide-right"
+              :style="storyCardStyle(item, i)"
+              :data-reveal="storyRevealMode(i)"
               :data-anchor="`timeline:${i}`"
             >
               <button type="button" class="comment-pin" @click="openComment(`timeline:${i}`, item.title || `第 ${i + 1} 局`)">
@@ -182,7 +238,7 @@
             </article>
           </section>
 
-          <section v-if="awards.length" class="night-section">
+          <section v-if="awards.length" class="night-section" data-section-anchor="awards">
             <div class="night-section-head" data-reveal>
               <p class="night-kicker">Awards</p>
               <h3>今晚颁奖台</h3>
@@ -192,7 +248,8 @@
                 v-for="(award, i) in awards"
                 :key="`${award.title}-${i}`"
                 class="night-award"
-                data-reveal="slide-right"
+                :style="awardCardStyle(award, i)"
+                data-reveal="rise"
                 :data-anchor="`award:${i}`"
               >
                 <button type="button" class="comment-pin" @click="openComment(`award:${i}`, award.title || '奖项')">
@@ -207,7 +264,7 @@
             </div>
           </section>
 
-          <section v-if="spotlights.length" class="night-section">
+          <section v-if="spotlights.length" class="night-section" data-section-anchor="spotlights">
             <div class="night-section-head" data-reveal>
               <p class="night-kicker">Spotlight</p>
               <h3>玩家小传</h3>
@@ -217,7 +274,8 @@
                 v-for="(item, i) in spotlights"
                 :key="`${item.player}-${i}`"
                 class="night-spotlight"
-                data-reveal="slide-right"
+                :style="spotlightCardStyle(item, i)"
+                data-reveal="spotlight"
                 :data-anchor="`spotlight:${i}`"
               >
                 <button type="button" class="comment-pin" @click="openComment(`spotlight:${i}`, item.player || '玩家小传')">
@@ -232,7 +290,7 @@
             </div>
           </section>
 
-          <footer class="night-closing" data-reveal data-anchor="closing">
+          <footer class="night-closing" data-reveal data-anchor="closing" data-section-anchor="closing">
             <button type="button" class="comment-pin" @click="openComment('closing', closing.title || '收尾')">
               {{ pinLabel('closing') }}
             </button>
@@ -266,7 +324,7 @@
 
 <script setup>
 import { computed, defineComponent, nextTick, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   addNightReportComment,
   generateNightReport,
@@ -285,6 +343,7 @@ import { useScrollReveal } from '../composables/useScrollReveal'
 import { copyElementAsImage } from '../utils/copyAsImage'
 
 const route = useRoute()
+const router = useRouter()
 const viewEl = ref(null)
 const captureEl = ref(null)
 const mode = ref('all')
@@ -303,6 +362,8 @@ const savedReportId = ref(null)
 const savedMeta = ref(null)
 const history = ref([])
 const selectedHistoryId = ref('')
+const diarySearch = ref('')
+const diaryMode = ref('all')
 const comments = ref([])
 const commentAnchor = ref(null)
 const commentDraft = ref('')
@@ -314,6 +375,7 @@ const range = ref(readRange())
 const { refreshReveal } = useScrollReveal(viewEl)
 
 const isSharedView = computed(() => route.name === 'night-report-share')
+const isPresentationMode = computed(() => route.query.view === 'share' || (isSharedView.value && route.query.controls !== '1'))
 const hasTimeRange = computed(() => range.value.game_creation_from != null || range.value.game_creation_to != null)
 const hero = computed(() => report.value?.hero || {})
 const summaryMetrics = computed(() => asArray(report.value?.summary_metrics))
@@ -323,6 +385,7 @@ const spotlights = computed(() => asArray(report.value?.player_spotlights))
 const closing = computed(() => report.value?.closing || {})
 const emptyState = computed(() => report.value?.empty_state || {})
 const reportTitle = computed(() => hero.value.title || closing.value.title || '今晚报告')
+const diaryModeOptions = computed(() => MODE_OPTIONS.filter((item) => item.value !== 'all'))
 
 const scopeLabel = computed(() => {
   if (isSharedView.value) return savedMeta.value ? `来自 ${savedMeta.value.creator || 'anonymous'} 的报告` : '正在读取分享报告'
@@ -354,16 +417,78 @@ const shareLink = computed(() => {
   }
 })
 
-const diaryGroups = computed(() => {
+const presentationLink = computed(() => {
+  const link = shareLink.value
+  if (!link) return ''
+  try {
+    const url = new URL(link, window.location.origin)
+    url.searchParams.set('view', 'share')
+    return url.href
+  } catch {
+    return link.includes('?') ? `${link}&view=share` : `${link}?view=share`
+  }
+})
+
+const reportChapters = computed(() => {
+  if (!report.value) return []
+  const chapters = [
+    { anchor: 'hero', label: '开场', title: '今晚摘要', caption: hero.value.mood || hero.value.kicker || '先看今晚基调' }
+  ]
+  if (summaryMetrics.value.length) {
+    chapters.push({ anchor: 'metrics', label: '数据', title: '关键数字', caption: `${summaryMetrics.value.length} 项指标` })
+  }
+  if (timeline.value.length) {
+    chapters.push({ anchor: 'timeline', label: '时间线', title: '今晚走势', caption: `${timeline.value.length} 个节点` })
+  }
+  if (awards.value.length) {
+    chapters.push({ anchor: 'awards', label: '奖项', title: '名场面颁奖', caption: `${awards.value.length} 个奖项` })
+  }
+  if (spotlights.value.length) {
+    chapters.push({ anchor: 'spotlights', label: '玩家', title: '玩家小传', caption: `${spotlights.value.length} 位玩家` })
+  }
+  if (closing.value.title || closing.value.body) {
+    chapters.push({ anchor: 'closing', label: '收尾', title: '今晚落款', caption: '最后一页' })
+  }
+  return chapters
+})
+
+const diaryFilteredReports = computed(() => {
+  const keyword = diarySearch.value.trim().toLowerCase()
+  return [...history.value]
+    .filter((item) => {
+      const queryMode = item?.query?.mode || 'all'
+      if (diaryMode.value !== 'all' && queryMode !== diaryMode.value) return false
+      if (!keyword) return true
+      const haystack = [
+        diaryCoverTitle(item),
+        diaryCoverLine(item),
+        diaryDateLabel(diaryDateKey(item)),
+        diaryEntryScope(item),
+        item?.creator,
+        item?.created_by
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(keyword)
+    })
+    .sort((a, b) => reportSortTimeMs(b) - reportSortTimeMs(a))
+})
+
+const diaryMonthGroups = computed(() => {
   const groups = new Map()
-  history.value.forEach((item) => {
-    const key = diaryDateKey(item)
+  diaryFilteredReports.value.forEach((item) => {
+    const key = diaryMonthKey(item)
     if (!groups.has(key)) {
-      groups.set(key, { key, label: diaryDateLabel(key), items: [] })
+      groups.set(key, { key, label: diaryMonthLabel(key), items: [] })
     }
     groups.get(key).items.push(item)
   })
-  return Array.from(groups.values())
+  return Array.from(groups.values()).sort((a, b) => {
+    if (a.key === 'unknown') return 1
+    if (b.key === 'unknown') return -1
+    return b.key.localeCompare(a.key)
+  })
 })
 
 const StickerLayer = defineComponent({
@@ -400,6 +525,40 @@ function formatCreatedAt(raw) {
   const text = String(raw)
   if (text.length >= 16) return `${text.slice(5, 10)} ${text.slice(11, 16)}`
   return text
+}
+
+function finiteMs(value) {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function localDateKeyFromMs(ms) {
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function reportBattleTimeMs(item) {
+  const query = item?.query || {}
+  return finiteMs(query.game_creation_from) ?? finiteMs(query.game_creation_to)
+}
+
+function createdAtDateKey(raw) {
+  const text = String(raw || '')
+  return text.length >= 10 ? text.slice(0, 10) : ''
+}
+
+function createdAtMs(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return null
+  const normalized = text.includes('T') ? text : text.replace(' ', 'T')
+  const ms = new Date(normalized).getTime()
+  return Number.isFinite(ms) ? ms : null
+}
+
+function reportSortTimeMs(item) {
+  return reportBattleTimeMs(item) ?? createdAtMs(item?.created_at) ?? -Infinity
 }
 
 function pad(n) {
@@ -601,8 +760,9 @@ function applySavedReport(row) {
 }
 
 function diaryDateKey(item) {
-  const raw = String(item?.created_at || '')
-  return raw.length >= 10 ? raw.slice(0, 10) : 'unknown'
+  const battleMs = reportBattleTimeMs(item)
+  if (battleMs != null) return localDateKeyFromMs(battleMs) || 'unknown'
+  return createdAtDateKey(item?.created_at) || 'unknown'
 }
 
 function diaryDateLabel(key) {
@@ -615,6 +775,11 @@ function diaryDateLabel(key) {
 }
 
 function diaryEntryTime(item) {
+  const battleMs = reportBattleTimeMs(item)
+  if (battleMs != null) {
+    const d = new Date(battleMs)
+    if (!Number.isNaN(d.getTime())) return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
   const raw = String(item?.created_at || '')
   return raw.length >= 16 ? raw.slice(11, 16) : `#${item?.id || ''}`
 }
@@ -624,6 +789,64 @@ function diaryEntryScope(item) {
   const modeLabel = MODE_OPTIONS.find((m) => m.value === query.mode)?.label || query.mode || '全部'
   const hasRange = query.game_creation_from != null || query.game_creation_to != null
   return hasRange ? `${modeLabel} · ${formatMs(query.game_creation_from) || '更早'}-${formatMs(query.game_creation_to) || '现在'}` : `${modeLabel} · 全部时间`
+}
+
+function diaryMonthKey(item) {
+  const key = diaryDateKey(item)
+  return key === 'unknown' ? key : key.slice(0, 7)
+}
+
+function diaryMonthLabel(key) {
+  if (key === 'unknown') return '未记录月份'
+  const [year, month] = key.split('-')
+  return `${Number(year)}年${Number(month)}月`
+}
+
+function diaryReportModeLabel(item) {
+  const value = item?.query?.mode || 'all'
+  return MODE_OPTIONS.find((m) => m.value === value)?.label || value || '全部'
+}
+
+function diaryCoverDate(item) {
+  const key = diaryDateKey(item)
+  if (key === 'unknown') return '--/--'
+  const [, month, day] = key.split('-')
+  return `${month}/${day}`
+}
+
+function diaryCoverWeekday(item) {
+  const ms = reportSortTimeMs(item)
+  if (!Number.isFinite(ms)) return '未记录'
+  return new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(new Date(ms))
+}
+
+function diaryCoverTitle(item) {
+  return item?.title || item?.data?.hero?.title || item?.data?.closing?.title || '今晚报告'
+}
+
+function diaryCoverLine(item) {
+  const text = item?.data?.hero?.subtitle
+    || item?.data?.hero?.mood
+    || item?.data?.closing?.body
+    || `${diaryEntryTime(item)} 开局 · ${diaryReportModeLabel(item)}`
+  return compactText(text, 44)
+}
+
+function diaryCoverToneClass(item) {
+  const modeValue = String(item?.query?.mode || 'all').replace(/[^a-z0-9_-]/gi, '')
+  return `tone-${modeValue || 'all'}`
+}
+
+function diaryCoverStyle(item, index) {
+  void item
+  return {
+    '--cover-i': index
+  }
+}
+
+function compactText(value, maxLength) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim()
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text
 }
 
 function anchorComments(anchorKey) {
@@ -654,6 +877,58 @@ function danmakuStyle(index) {
     '--danmaku-lane': lane,
     '--danmaku-duration': `${duration.toFixed(1)}s`,
     '--danmaku-delay': `${delay.toFixed(1)}s`
+  }
+}
+
+function toneHue(tone, fallback = 204) {
+  const value = String(tone || '').toLowerCase()
+  if (value === 'win') return 164
+  if (value === 'loss') return 350
+  if (value === 'chaos' || value === 'highlight') return 42
+  return fallback
+}
+
+function metricStyle(index) {
+  const hues = [204, 216, 42, 168, 192, 268]
+  return {
+    '--reveal-delay': `${index * 70}ms`,
+    '--metric-i': index,
+    '--metric-hue': hues[index % hues.length]
+  }
+}
+
+function storyCardStyle(item, index) {
+  return {
+    '--story-i': index,
+    '--story-hue': toneHue(item?.tone, index % 2 ? 205 : 42),
+    '--story-side': index % 2 ? -1 : 1,
+    '--story-glow-x': index % 2 ? '8%' : '92%',
+    '--reveal-side': index % 2 ? -1 : 1
+  }
+}
+
+function storyRevealMode(index) {
+  return index % 2 ? 'slide-left' : 'slide-right'
+}
+
+function awardCardStyle(award, index) {
+  void award
+  const hues = [42, 204, 164, 286, 350]
+  return {
+    '--award-i': index,
+    '--award-hue': hues[index % hues.length],
+    '--reveal-delay': `${index * 80}ms`
+  }
+}
+
+function spotlightCardStyle(item, index) {
+  void item
+  const hues = [204, 174, 252, 32, 196]
+  return {
+    '--spotlight-i': index,
+    '--spotlight-hue': hues[index % hues.length],
+    '--reveal-delay': `${index * 90}ms`,
+    '--reveal-side': index % 2 ? -1 : 1
   }
 }
 
@@ -701,10 +976,10 @@ async function shareCurrentReport() {
     if (savedMeta.value) {
       savedMeta.value = { ...savedMeta.value, share_token: res.data.share_token, shared_at: res.data.shared_at || savedMeta.value.shared_at }
     }
-    const link = shareLink.value
+    const link = presentationLink.value || shareLink.value
     if (navigator.clipboard?.writeText && link) {
       await navigator.clipboard.writeText(link)
-      copyTip.value = '分享链接已复制。'
+      copyTip.value = '分享视图链接已复制。'
     } else {
       copyTip.value = '分享链接已生成。'
     }
@@ -716,8 +991,47 @@ async function shareCurrentReport() {
   }
 }
 
+function enterPresentationMode() {
+  router.replace({ query: { ...route.query, view: 'share' } })
+}
+
+function exitPresentationMode() {
+  const nextQuery = { ...route.query }
+  delete nextQuery.view
+  router.replace({ query: nextQuery })
+}
+
+function scrollToChapter(anchor) {
+  const target = viewEl.value?.querySelector(`[data-section-anchor="${anchor}"]`)
+  if (target) {
+    target.scrollIntoView({ behavior: isPresentationMode.value ? 'smooth' : 'auto', block: 'start' })
+  }
+}
+
 function waitForFrame() {
   return new Promise((resolve) => window.requestAnimationFrame(resolve))
+}
+
+function waitMs(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+async function waitForReportAssets() {
+  try {
+    await document.fonts?.ready
+  } catch {
+    /* ignore */
+  }
+  const images = Array.from(captureEl.value?.querySelectorAll('img') || [])
+  await Promise.all(
+    images.map((img) => {
+      if (img.complete) return Promise.resolve()
+      return new Promise((resolve) => {
+        img.addEventListener('load', resolve, { once: true })
+        img.addEventListener('error', resolve, { once: true })
+      })
+    })
+  )
 }
 
 async function copyReportImage() {
@@ -728,8 +1042,10 @@ async function copyReportImage() {
   try {
     await nextTick()
     await refreshReveal({ reset: false })
+    await waitForReportAssets()
     await waitForFrame()
     await waitForFrame()
+    await waitMs(180)
     const { via } = await copyElementAsImage(captureEl.value, {
       backgroundColor: '#eef3f9',
       filename: `lol-night-report-${Date.now()}.png`
@@ -772,13 +1088,43 @@ watch(
 
 <style scoped>
 .night-page {
+  --night-blue: 204;
+  --night-gold: 42;
+  --night-mint: 166;
   max-width: 1180px;
   margin: 0 auto;
   overflow-x: clip;
+  perspective: 1400px;
 }
 
 .night-page.is-shared-view {
   max-width: 1040px;
+}
+
+.night-page.is-presentation-mode {
+  max-width: 980px;
+  padding-top: 22px;
+}
+
+.night-page.is-presentation-mode .night-diary-layout {
+  margin-top: 0;
+}
+
+.night-exit-share {
+  position: fixed;
+  right: 18px;
+  top: 18px;
+  z-index: 90;
+  padding: 9px 13px;
+  border-radius: 999px;
+  color: #25485c;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 14px 34px rgba(42, 76, 104, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(20px) saturate(1.35);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
 }
 
 .night-console {
@@ -888,7 +1234,9 @@ watch(
 
 .night-console.card {
   box-shadow:
-    0 10px 34px rgba(42, 76, 104, 0.08),
+    18px 28px 86px -42px rgba(42, 76, 104, 0.12),
+    -12px 18px 62px -52px rgba(42, 76, 104, 0.08),
+    0 4px 16px -10px rgba(31, 47, 69, 0.08),
     0 0 0 1px rgba(31, 47, 69, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
     inset 0 -1px 0 rgba(63, 127, 168, 0.08);
@@ -896,7 +1244,9 @@ watch(
 
 .night-console.card:hover {
   box-shadow:
-    0 12px 38px rgba(42, 76, 104, 0.09),
+    22px 34px 102px -42px rgba(42, 76, 104, 0.15),
+    -14px 22px 70px -52px rgba(42, 76, 104, 0.09),
+    0 5px 18px -10px rgba(31, 47, 69, 0.09),
     0 0 0 1px rgba(31, 47, 69, 0.1),
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
     inset 0 -1px 0 rgba(63, 127, 168, 0.08);
@@ -927,22 +1277,22 @@ watch(
 }
 
 .night-diary {
-  width: min(360px, calc(100vw - 36px));
+  width: min(920px, calc(100vw - 36px));
   max-height: calc(100vh - 36px);
   overflow: auto;
-  padding: 14px;
-  border-radius: 18px;
+  padding: 20px;
+  border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.72);
   background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.68), rgba(242, 249, 255, 0.28)),
-    radial-gradient(circle at 16% 8%, rgba(255, 255, 255, 0.92), transparent 34%);
+    linear-gradient(132deg, rgba(255, 255, 255, 0.78), rgba(244, 250, 253, 0.38) 46%, rgba(255, 255, 255, 0.62)),
+    linear-gradient(108deg, rgba(255, 255, 255, 0.48) 0 22%, transparent 22% 38%, rgba(93, 156, 205, 0.1) 38% 39%, transparent 39% 70%, rgba(255, 255, 255, 0.3) 70%);
   box-shadow:
-    0 14px 44px rgba(42, 76, 104, 0.12),
-    0 0 0 1px rgba(31, 47, 69, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.94),
-    inset 0 -1px 0 rgba(63, 127, 168, 0.08);
-  backdrop-filter: blur(34px) saturate(1.55);
-  -webkit-backdrop-filter: blur(34px) saturate(1.55);
+    0 18px 56px rgba(45, 74, 98, 0.14),
+    0 0 0 1px rgba(31, 47, 69, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(63, 127, 168, 0.1);
+  backdrop-filter: blur(38px) saturate(1.6);
+  -webkit-backdrop-filter: blur(38px) saturate(1.6);
 }
 
 .night-diary-popover {
@@ -951,108 +1301,259 @@ watch(
 }
 
 .night-diary-head {
-  padding: 4px 4px 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  padding: 2px 2px 16px;
   border-bottom: 1px solid rgba(52, 67, 86, 0.1);
 }
 
 .night-diary-head h2 {
   margin: 0 0 4px;
-  font-size: 20px;
+  font-size: 26px;
   color: #1d2c36;
+}
+
+.night-diary-close {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  padding: 0;
+  border-radius: 50%;
+  color: rgba(31, 47, 69, 0.62);
+  background: rgba(255, 255, 255, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.74);
+  box-shadow:
+    0 10px 24px rgba(31, 47, 69, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
+.night-diary-close:hover {
+  color: #1d2c36;
+  background: rgba(255, 255, 255, 0.72);
 }
 
 .night-diary-head small,
-.night-diary-date span,
-.night-diary-entry small {
+.night-diary-month-head span,
+.night-diary-cover small {
   color: var(--muted, #6e6e73);
 }
 
-.night-diary-groups {
+.night-diary-tools {
   display: grid;
-  gap: 14px;
-  margin-top: 14px;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 12px;
+  margin: 16px 0 20px;
 }
 
-.night-diary-day {
-  position: relative;
+.night-diary-search,
+.night-diary-filter {
   display: grid;
-  gap: 8px;
-  padding-left: 16px;
-}
-
-.night-diary-day::before {
-  content: "";
-  position: absolute;
-  left: 5px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(69, 145, 255, 0.2), rgba(69, 145, 255, 0.74), rgba(205, 160, 64, 0.42));
-  box-shadow: 0 0 18px rgba(72, 150, 216, 0.22);
-}
-
-.night-diary-date {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  align-items: baseline;
-  color: #1d2c36;
-}
-
-.night-diary-entry {
-  position: relative;
-  display: grid;
-  gap: 4px;
-  width: 100%;
-  min-height: 74px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  text-align: left;
-  color: #263844;
-  background: rgba(255, 255, 255, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.66);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-
-.night-diary-entry::before {
-  content: "";
-  position: absolute;
-  left: -16px;
-  top: 16px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #78a9c7;
-  box-shadow: 0 0 0 4px rgba(120, 169, 199, 0.13);
-}
-
-.night-diary-entry:hover:not(:disabled),
-.night-diary-entry.active {
-  background: rgba(255, 255, 255, 0.78);
-  border-color: rgba(63, 127, 168, 0.26);
-  color: var(--button-ink, #245b86);
-  transform: translateX(2px);
-}
-
-.night-diary-entry span {
-  color: var(--accent, #3f7fa8);
+  gap: 6px;
+  color: var(--muted, #6e6e73);
   font-size: 12px;
   font-weight: 800;
 }
 
-.night-diary-entry strong {
+.night-diary-search input,
+.night-diary-filter select {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 13px;
+  border-radius: 13px;
+  border: 1px solid rgba(46, 89, 122, 0.14);
+  color: #1d2c36;
+  background: rgba(255, 255, 255, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 8px 22px rgba(31, 47, 69, 0.05);
+}
+
+.night-diary-search input:focus,
+.night-diary-filter select:focus {
+  outline: 2px solid rgba(63, 127, 168, 0.2);
+  border-color: rgba(63, 127, 168, 0.32);
+}
+
+.night-diary-shelf {
+  display: grid;
+  gap: 24px;
+}
+
+.night-diary-month {
+  display: grid;
+  gap: 12px;
+}
+
+.night-diary-month-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  color: #1d2c36;
+}
+
+.night-diary-month-head strong {
+  font-size: 18px;
+}
+
+.night-cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 14px;
+}
+
+.night-diary-cover {
+  --cover-hue: 204;
+  position: relative;
+  min-height: 232px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 17px;
+  border-radius: 20px;
+  overflow: hidden;
+  text-align: left;
+  color: #152a36;
+  background:
+    linear-gradient(154deg, rgba(255, 255, 255, 0.82), rgba(248, 252, 255, 0.48) 52%, rgba(255, 255, 255, 0.68)),
+    linear-gradient(28deg, hsl(var(--cover-hue) 80% 58% / 0.16), transparent 54%);
+  border: 1px solid rgba(255, 255, 255, 0.76);
+  box-shadow:
+    0 16px 36px rgba(33, 58, 78, 0.08),
+    0 0 0 1px rgba(31, 47, 69, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    inset 0 -1px 0 hsl(var(--cover-hue) 80% 48% / 0.1);
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease,
+    background 220ms ease;
+}
+
+.night-diary-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(118deg, rgba(255, 255, 255, 0.62) 0 14%, transparent 14% 34%, rgba(255, 255, 255, 0.25) 34% 45%, transparent 45%),
+    linear-gradient(180deg, transparent, hsl(var(--cover-hue) 70% 44% / 0.08));
+}
+
+.night-diary-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 5px;
+  background: linear-gradient(180deg, hsl(var(--cover-hue) 82% 55% / 0.9), rgba(208, 174, 92, 0.66));
+  box-shadow: 0 0 22px hsl(var(--cover-hue) 76% 52% / 0.22);
+}
+
+.night-diary-cover:hover:not(:disabled),
+.night-diary-cover.active {
+  transform: translateY(-3px);
+  border-color: hsl(var(--cover-hue) 72% 48% / 0.28);
+  background:
+    linear-gradient(154deg, rgba(255, 255, 255, 0.9), rgba(248, 252, 255, 0.58) 52%, rgba(255, 255, 255, 0.78)),
+    linear-gradient(28deg, hsl(var(--cover-hue) 80% 58% / 0.22), transparent 54%);
+  box-shadow:
+    0 22px 44px rgba(33, 58, 78, 0.12),
+    0 0 0 1px hsl(var(--cover-hue) 72% 48% / 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+}
+
+.night-diary-cover > * {
+  position: relative;
+  z-index: 1;
+}
+
+.night-diary-cover .cover-kicker {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: hsl(var(--cover-hue) 58% 32%);
+  background: hsl(var(--cover-hue) 70% 70% / 0.16);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.night-diary-cover .cover-date {
+  margin-top: auto;
+  color: hsl(var(--cover-hue) 62% 34%);
+  font-size: 28px;
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: 0;
+}
+
+.night-diary-cover .cover-weekday {
+  color: rgba(31, 47, 69, 0.54);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.night-diary-cover strong {
+  min-height: 48px;
+  color: #183241;
+  font-size: 19px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.night-diary-cover p {
+  min-height: 40px;
+  margin: 0;
+  color: rgba(31, 47, 69, 0.66);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.night-diary-cover small {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.night-diary-cover.tone-sr_like {
+  --cover-hue: 204;
+}
+
+.night-diary-cover.tone-aram_like {
+  --cover-hue: 178;
+}
+
+.night-diary-cover.tone-arena_like {
+  --cover-hue: 32;
+}
+
+.night-diary-cover.tone-other {
+  --cover-hue: 264;
+}
+
 .night-diary-empty {
-  margin-top: 14px;
-  padding: 14px;
-  border-radius: 12px;
+  margin-top: 16px;
+  padding: 18px;
+  border-radius: 16px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.38);
+  background: rgba(255, 255, 255, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.62);
 }
 
 .night-loading,
@@ -1067,7 +1568,9 @@ watch(
     linear-gradient(135deg, rgba(255, 255, 255, 0.58), rgba(255, 255, 255, 0.22)),
     radial-gradient(circle at 30% 20%, rgba(255, 255, 255, 0.86), transparent 34%);
   box-shadow:
-    0 12px 42px rgba(62, 95, 120, 0.08),
+    18px 26px 82px -44px rgba(62, 95, 120, 0.12),
+    -12px 18px 58px -50px rgba(62, 95, 120, 0.08),
+    0 4px 16px -10px rgba(31, 47, 69, 0.08),
     0 0 0 1px rgba(31, 47, 69, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.92);
   overflow: hidden;
@@ -1104,11 +1607,43 @@ watch(
 
 .night-report {
   position: relative;
+  isolation: isolate;
   padding: 0 0 28px;
 }
 
+.night-report::before,
+.night-report::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.night-report::before {
+  inset: -80px -7% -40px;
+  background:
+    radial-gradient(circle at 16% 12%, rgba(255, 255, 255, 0.74), transparent 28%),
+    radial-gradient(circle at 82% 18%, rgba(91, 169, 221, 0.18), transparent 32%),
+    radial-gradient(circle at 50% 72%, rgba(213, 171, 79, 0.16), transparent 38%);
+  filter: blur(2px);
+  opacity: 0.9;
+  animation: nightAtmosphere 18s ease-in-out infinite alternate;
+}
+
+.night-report::after {
+  inset: -36px -4%;
+  background:
+    linear-gradient(115deg, transparent 0 18%, rgba(255, 255, 255, 0.22) 19% 20%, transparent 21% 44%, rgba(255, 255, 255, 0.16) 45% 46%, transparent 47%),
+    repeating-linear-gradient(118deg, rgba(255, 255, 255, 0) 0 38px, rgba(255, 255, 255, 0.14) 39px, rgba(255, 255, 255, 0) 42px);
+  mix-blend-mode: screen;
+  opacity: 0.46;
+}
+
 .night-report.is-capturing [data-reveal],
-.night-report.is-capturing [data-reveal="slide-right"] {
+.night-report.is-capturing [data-reveal="slide-right"],
+.night-report.is-capturing [data-reveal="slide-left"],
+.night-report.is-capturing [data-reveal="rise"],
+.night-report.is-capturing [data-reveal="spotlight"] {
   opacity: 1 !important;
   transform: none !important;
   filter: none !important;
@@ -1116,7 +1651,10 @@ watch(
   animation: none !important;
 }
 
-.night-report.is-capturing [data-reveal="slide-right"]::after {
+.night-report.is-capturing [data-reveal="slide-right"]::after,
+.night-report.is-capturing [data-reveal="slide-left"]::after,
+.night-report.is-capturing [data-reveal="rise"]::after,
+.night-report.is-capturing [data-reveal="spotlight"]::after {
   opacity: 0 !important;
 }
 
@@ -1124,6 +1662,25 @@ watch(
   opacity: 1 !important;
   transform: none !important;
   transition: none !important;
+}
+
+.night-page.is-presentation-mode .comment-pin,
+.night-report.is-capturing .comment-pin {
+  display: none !important;
+}
+
+.night-page.is-presentation-mode .night-chapter-rail {
+  position: relative;
+  top: auto;
+}
+
+.night-report.is-capturing::before,
+.night-report.is-capturing::after,
+.night-report.is-capturing .night-hero::before,
+.night-report.is-capturing .night-hero::after,
+.night-report.is-capturing .night-track::before,
+.night-report.is-capturing .night-track::after {
+  animation: none !important;
 }
 
 .night-report.comments-off .night-stickers {
@@ -1148,7 +1705,8 @@ watch(
 .night-danmaku {
   position: absolute;
   top: calc(var(--danmaku-lane) * 24px);
-  left: 100%;
+  right: 0;
+  transform: translateX(100%);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1162,12 +1720,28 @@ watch(
     radial-gradient(circle at 18% 20%, rgba(255, 255, 255, 0.9), transparent 42%);
   border: 1px solid rgba(255, 255, 255, 0.78);
   box-shadow:
-    0 8px 24px rgba(42, 76, 104, 0.1),
+    14px 18px 54px -34px rgba(42, 76, 104, 0.16),
+    -8px 12px 38px -34px rgba(42, 76, 104, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.92),
     inset 0 -1px 0 rgba(63, 127, 168, 0.08);
   backdrop-filter: blur(22px) saturate(1.42);
   -webkit-backdrop-filter: blur(22px) saturate(1.42);
   animation: danmakuFloat var(--danmaku-duration, 14s) linear var(--danmaku-delay, 0s) infinite;
+}
+
+.night-danmaku::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(112deg, rgba(255, 255, 255, 0.58), transparent 24% 70%, rgba(255, 255, 255, 0.28));
+  opacity: 0.74;
+}
+
+.night-danmaku > * {
+  position: relative;
+  z-index: 1;
 }
 
 .night-danmaku span {
@@ -1204,7 +1778,8 @@ watch(
   border: 1px solid rgba(255, 255, 255, 0.72);
   color: #405d6d;
   box-shadow:
-    0 8px 24px rgba(61, 96, 122, 0.08),
+    12px 18px 54px -36px rgba(61, 96, 122, 0.12),
+    -8px 12px 38px -34px rgba(61, 96, 122, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.92);
 }
 
@@ -1212,10 +1787,84 @@ watch(
   color: var(--muted);
 }
 
+.night-chapter-rail {
+  position: sticky;
+  top: 12px;
+  z-index: 18;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 8px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.72), rgba(236, 248, 255, 0.42)),
+    linear-gradient(112deg, rgba(255, 255, 255, 0.5), transparent 48%);
+  box-shadow:
+    0 18px 44px -30px rgba(42, 76, 104, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(28px) saturate(1.42);
+  -webkit-backdrop-filter: blur(28px) saturate(1.42);
+}
+
+.night-chapter-rail button {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-height: 58px;
+  padding: 9px 10px 9px 42px;
+  border-radius: 13px;
+  text-align: left;
+  color: #1f3644;
+  background: rgba(255, 255, 255, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.54);
+  overflow: hidden;
+}
+
+.night-chapter-rail button::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 11px;
+  bottom: 11px;
+  width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(75, 151, 211, 0.82), rgba(211, 171, 82, 0.58));
+}
+
+.night-chapter-rail button:hover {
+  background: rgba(255, 255, 255, 0.64);
+  transform: translateY(-1px);
+}
+
+.night-chapter-rail span {
+  position: absolute;
+  left: 18px;
+  top: 11px;
+  color: #3d83ad;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.night-chapter-rail strong {
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.night-chapter-rail small {
+  overflow: hidden;
+  color: rgba(64, 82, 94, 0.56);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .night-hero,
 .night-empty-state,
 .night-closing {
   position: relative;
+  isolation: isolate;
   overflow: hidden;
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.62);
@@ -1223,7 +1872,9 @@ watch(
     radial-gradient(circle at 18% 18%, rgba(255, 255, 255, 0.96), transparent 34%),
     linear-gradient(135deg, rgba(255, 255, 255, 0.68), rgba(229, 245, 255, 0.26));
   box-shadow:
-    0 14px 48px rgba(55, 90, 120, 0.08),
+    22px 34px 110px -48px rgba(55, 90, 120, 0.14),
+    -14px 22px 78px -58px rgba(55, 90, 120, 0.09),
+    0 4px 18px -10px rgba(31, 47, 69, 0.08),
     0 0 0 1px rgba(31, 47, 69, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.94),
     inset 0 -1px 0 rgba(63, 127, 168, 0.1);
@@ -1236,12 +1887,58 @@ watch(
   display: grid;
   align-content: center;
   padding: clamp(36px, 7vw, 84px);
+  transform-style: preserve-3d;
+}
+
+.night-hero::before,
+.night-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 0;
+}
+
+.night-hero::before {
+  background:
+    radial-gradient(circle at 22% 18%, rgba(255, 255, 255, 0.98), rgba(255, 255, 255, 0.16) 28%, transparent 52%),
+    linear-gradient(112deg, transparent 0 38%, rgba(255, 255, 255, 0.52) 45%, transparent 52% 100%);
+  background-size: 140% 140%;
+  opacity: 0.72;
+  mix-blend-mode: screen;
+}
+
+.night-hero::after {
+  inset: 1px;
+  border-radius: 17px;
+  background:
+    linear-gradient(152deg, rgba(255, 255, 255, 0.24), transparent 32%),
+    radial-gradient(circle at 78% 18%, rgba(76, 152, 212, 0.12), transparent 34%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.48),
+    inset 0 30px 52px rgba(255, 255, 255, 0.24),
+    inset 0 -28px 48px rgba(63, 127, 168, 0.08);
+}
+
+.night-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.night-hero.is-visible::before {
+  animation: heroLensSweep 4.8s cubic-bezier(0.2, 0.8, 0.2, 1) 120ms both;
 }
 
 .night-hero h2 {
   font-size: clamp(42px, 8vw, 92px);
   line-height: 0.96;
   color: rgba(26, 42, 52, 0.74);
+  text-wrap: balance;
+}
+
+.night-hero.is-visible h2 {
+  animation: heroTitleIn 780ms cubic-bezier(0.2, 0.8, 0.2, 1) 70ms both;
 }
 
 .night-hero > p:not(.night-kicker) {
@@ -1249,6 +1946,10 @@ watch(
   margin: 18px 0 0;
   color: rgba(42, 58, 68, 0.62);
   font-size: clamp(16px, 2vw, 22px);
+}
+
+.night-hero.is-visible > p:not(.night-kicker) {
+  animation: heroCopyIn 680ms cubic-bezier(0.2, 0.8, 0.2, 1) 190ms both;
 }
 
 .night-metrics {
@@ -1263,12 +1964,15 @@ watch(
 .night-award,
 .night-spotlight {
   position: relative;
+  overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.64);
   background:
     linear-gradient(145deg, rgba(255, 255, 255, 0.66), rgba(245, 250, 255, 0.28)),
     radial-gradient(circle at var(--scroll-reveal-lens-position, 18% 16%), rgba(255, 255, 255, 0.82), transparent 34%);
   box-shadow:
-    0 10px 34px rgba(55, 90, 120, var(--scroll-card-shadow-alpha, 0.08)),
+    20px 30px 96px -44px rgba(55, 90, 120, var(--scroll-card-shadow-alpha, 0.12)),
+    -14px 20px 72px -54px rgba(42, 76, 104, 0.1),
+    0 4px 16px -10px rgba(31, 47, 69, 0.1),
     0 0 0 1px rgba(31, 47, 69, 0.05),
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
     inset 0 -1px 0 rgba(60, 90, 130, 0.08);
@@ -1277,9 +1981,51 @@ watch(
 }
 
 .night-metric {
+  --metric-hue: 204;
   min-height: 108px;
   padding: 18px;
   border-radius: 12px;
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.68), rgba(245, 250, 255, 0.3)),
+    radial-gradient(circle at 22% 18%, hsl(var(--metric-hue) 80% 78% / 0.22), transparent 42%);
+  transform-style: preserve-3d;
+}
+
+.night-metric::before,
+.night-metric::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.night-metric::before {
+  inset: 0;
+  background:
+    linear-gradient(118deg, rgba(255, 255, 255, 0.66), transparent 24% 70%, hsl(var(--metric-hue) 78% 62% / 0.12)),
+    radial-gradient(circle at 86% 18%, rgba(255, 255, 255, 0.62), transparent 26%);
+  opacity: 0.68;
+}
+
+.night-metric::after {
+  inset: auto 16px 14px;
+  height: 2px;
+  background: linear-gradient(90deg, hsl(var(--metric-hue) 72% 52% / 0), hsl(var(--metric-hue) 72% 52% / 0.72), rgba(214, 172, 84, 0.55), transparent);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.night-metric > * {
+  position: relative;
+  z-index: 1;
+}
+
+.night-metric.is-visible::after {
+  animation: metricTrace 760ms cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--metric-i) * 70ms + 120ms) both;
+}
+
+.night-metric.is-visible strong {
+  animation: metricValueIn 620ms cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--metric-i) * 70ms + 80ms) both;
 }
 
 .night-metric span,
@@ -1297,6 +2043,8 @@ watch(
   color: #243440;
   font-size: 36px;
   line-height: 1;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .night-metric small,
@@ -1320,22 +2068,85 @@ watch(
   padding: 6px 0;
 }
 
+.night-story-head {
+  position: relative;
+  z-index: 2;
+  width: min(620px, calc(50% - 34px));
+  justify-self: end;
+  margin-bottom: 0;
+  padding: 0 4px;
+}
+
 .night-track {
   position: absolute;
   left: 50%;
-  top: 0;
+  top: 78px;
   bottom: 0;
   width: 2px;
   transform: translateX(-50%);
-  background: linear-gradient(180deg, rgba(69, 145, 255, 0.16), rgba(69, 145, 255, 0.92), rgba(205, 160, 64, 0.72), rgba(69, 145, 255, 0.1));
-  box-shadow: 0 0 26px rgba(86, 160, 255, 0.34);
+  border-radius: 999px;
+  background:
+    linear-gradient(180deg, rgba(69, 145, 255, 0.08), rgba(69, 145, 255, 0.9), rgba(205, 160, 64, 0.78), rgba(69, 145, 255, 0.1));
+  box-shadow:
+    0 0 22px rgba(86, 160, 255, 0.26),
+    0 0 54px rgba(205, 160, 64, 0.12);
+}
+
+.night-track::before,
+.night-track::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  pointer-events: none;
+}
+
+.night-track::before {
+  top: -18%;
+  width: 10px;
+  height: 28%;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.92), rgba(99, 172, 232, 0.55), transparent);
+  filter: blur(1px);
+  animation: timelineFlow 4.2s ease-in-out infinite;
+}
+
+.night-track::after {
+  top: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.96), rgba(86, 160, 255, 0.72) 44%, rgba(86, 160, 255, 0));
+  box-shadow: 0 0 24px rgba(86, 160, 255, 0.52);
+  animation: timelineNode 4.2s ease-in-out infinite;
 }
 
 .night-story-card {
+  --story-hue: 204;
+  --story-side: 1;
   width: min(620px, calc(50% - 34px));
   min-height: 116px;
   padding: 24px;
   border-radius: 14px;
+  transform-style: preserve-3d;
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.68), rgba(245, 250, 255, 0.3)),
+    radial-gradient(circle at var(--scroll-reveal-lens-position, 18% 16%), rgba(255, 255, 255, 0.86), transparent 34%),
+    linear-gradient(28deg, hsl(var(--story-hue) 70% 58% / 0.14), transparent 46%);
+}
+
+.night-story-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    radial-gradient(circle at var(--story-glow-x, 92%) 18%, hsl(var(--story-hue) 78% 68% / 0.28), transparent 32%),
+    linear-gradient(112deg, rgba(255, 255, 255, 0.58), transparent 24% 62%, hsl(var(--story-hue) 70% 56% / 0.12));
+  opacity: 0.72;
+  mix-blend-mode: screen;
 }
 
 .night-story-card:nth-child(odd) {
@@ -1394,9 +2205,46 @@ watch(
 
 .night-award,
 .night-spotlight {
+  --award-hue: 42;
+  --spotlight-hue: 204;
   min-height: 150px;
   padding: 22px;
   border-radius: 14px;
+  transform-style: preserve-3d;
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.night-award::before,
+.night-spotlight::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 0.68;
+  mix-blend-mode: screen;
+}
+
+.night-award::before {
+  background:
+    radial-gradient(circle at 82% 18%, hsl(var(--award-hue) 82% 66% / 0.3), transparent 32%),
+    linear-gradient(128deg, rgba(255, 255, 255, 0.5), transparent 36%);
+}
+
+.night-spotlight::before {
+  background:
+    radial-gradient(circle at 18% 20%, hsl(var(--spotlight-hue) 78% 68% / 0.26), transparent 34%),
+    linear-gradient(308deg, rgba(255, 255, 255, 0.48), transparent 38%);
+}
+
+.night-award > *,
+.night-spotlight > *,
+.night-story-card > * {
+  position: relative;
+  z-index: 1;
 }
 
 .night-award strong {
@@ -1407,6 +2255,24 @@ watch(
 .night-closing {
   margin-top: 42px;
   padding: 34px;
+  background:
+    radial-gradient(circle at 16% 18%, rgba(255, 255, 255, 0.92), transparent 32%),
+    radial-gradient(circle at 86% 20%, rgba(213, 171, 79, 0.18), transparent 34%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.7), rgba(229, 245, 255, 0.3));
+}
+
+.night-closing::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(112deg, transparent 0 34%, rgba(255, 255, 255, 0.52) 45%, transparent 58%);
+  opacity: 0.5;
+  transform: translateX(-36%);
+}
+
+.night-closing.is-visible::before {
+  animation: closingSweep 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) 160ms both;
 }
 
 .comment-pin {
@@ -1440,7 +2306,10 @@ watch(
   background:
     linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(235, 247, 255, 0.82)),
     radial-gradient(circle at 20% 10%, rgba(255, 255, 255, 0.9), transparent 42%);
-  box-shadow: 0 14px 42px rgba(52, 86, 118, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+  box-shadow:
+    16px 24px 72px -36px rgba(52, 86, 118, 0.18),
+    -10px 16px 52px -44px rgba(52, 86, 118, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.86);
   backdrop-filter: blur(24px) saturate(1.32);
   -webkit-backdrop-filter: blur(24px) saturate(1.32);
   transform: translateX(calc(var(--sticker-i) * -8px)) rotate(var(--sticker-tilt));
@@ -1500,7 +2369,10 @@ watch(
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.72);
   background: rgba(255, 255, 255, 0.82);
-  box-shadow: 0 26px 90px rgba(42, 76, 104, 0.2);
+  box-shadow:
+    24px 38px 120px -44px rgba(42, 76, 104, 0.24),
+    -16px 24px 86px -58px rgba(42, 76, 104, 0.12),
+    0 5px 20px -12px rgba(31, 47, 69, 0.12);
 }
 
 .comment-compose-panel h3 {
@@ -1533,14 +2405,33 @@ watch(
   transform: none;
 }
 
-[data-reveal="slide-right"] {
+[data-reveal="slide-right"],
+[data-reveal="slide-left"],
+[data-reveal="rise"],
+[data-reveal="spotlight"] {
   opacity: var(--scroll-reveal-opacity, 0.3);
   transform: var(--scroll-reveal-transform, translate3d(42px, 10px, 0) scale(0.985));
   filter: var(--scroll-reveal-filter, saturate(0.96) blur(1px));
+  transform-origin: var(--scroll-reveal-origin, 72% 50%);
   transition: none;
 }
 
-[data-reveal="slide-right"]::after {
+[data-reveal="slide-left"] {
+  transform: var(--scroll-reveal-transform, translate3d(-42px, 10px, 0) scale(0.985));
+}
+
+[data-reveal="rise"] {
+  transform: var(--scroll-reveal-transform, translate3d(0, 46px, 0) scale(0.98));
+}
+
+[data-reveal="spotlight"] {
+  transform: var(--scroll-reveal-transform, translate3d(calc(var(--reveal-side, 1) * 34px), 14px, 0) rotateZ(calc(var(--reveal-side, 1) * -1deg)) scale(0.985));
+}
+
+[data-reveal="slide-right"]::after,
+[data-reveal="slide-left"]::after,
+[data-reveal="rise"]::after,
+[data-reveal="spotlight"]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1550,10 +2441,166 @@ watch(
   pointer-events: none;
 }
 
-[data-reveal="slide-right"].is-visible {
+[data-reveal="slide-right"].is-visible,
+[data-reveal="slide-left"].is-visible,
+[data-reveal="rise"].is-visible,
+[data-reveal="spotlight"].is-visible {
   opacity: 1;
   transform: none;
   filter: none;
+}
+
+.night-metric.is-visible:hover {
+  transform: translateY(-3px) scale(1.012);
+  box-shadow:
+    24px 34px 110px -44px rgba(55, 90, 120, 0.18),
+    -14px 22px 78px -58px rgba(42, 76, 104, 0.12),
+    0 0 0 1px hsl(var(--metric-hue) 72% 52% / 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.night-story-card.is-visible:hover {
+  transform: translateX(calc(var(--story-side) * 5px)) translateY(-3px) rotateY(calc(var(--story-side) * -1.2deg));
+  border-color: hsl(var(--story-hue) 70% 54% / 0.22);
+  box-shadow:
+    28px 38px 120px -46px rgba(55, 90, 120, 0.18),
+    -16px 24px 82px -58px rgba(42, 76, 104, 0.12),
+    0 0 0 1px hsl(var(--story-hue) 70% 52% / 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
+.night-award.is-visible:hover,
+.night-spotlight.is-visible:hover {
+  transform: translateY(-4px) rotateX(1deg);
+  border-color: rgba(255, 255, 255, 0.86);
+  box-shadow:
+    28px 40px 118px -48px rgba(55, 90, 120, 0.2),
+    -16px 26px 86px -58px rgba(42, 76, 104, 0.12),
+    0 0 0 1px rgba(31, 47, 69, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+}
+
+.comment-pin:hover {
+  transform: translateY(-1px) scale(1.02);
+}
+
+@keyframes nightAtmosphere {
+  from {
+    transform: translate3d(-1.5%, -1%, 0) scale(1);
+    opacity: 0.76;
+  }
+  to {
+    transform: translate3d(1.8%, 1.2%, 0) scale(1.03);
+    opacity: 0.98;
+  }
+}
+
+@keyframes heroLensSweep {
+  0% {
+    background-position: 0% 18%;
+    opacity: 0.36;
+  }
+  36% {
+    opacity: 0.86;
+  }
+  100% {
+    background-position: 100% 58%;
+    opacity: 0.68;
+  }
+}
+
+@keyframes heroTitleIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.982);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: none;
+  }
+}
+
+@keyframes heroCopyIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: none;
+  }
+}
+
+@keyframes metricTrace {
+  from {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@keyframes metricValueIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: none;
+  }
+}
+
+@keyframes timelineFlow {
+  from {
+    transform: translate(-50%, -18%);
+    opacity: 0;
+  }
+  20%,
+  72% {
+    opacity: 1;
+  }
+  to {
+    transform: translate(-50%, 430%);
+    opacity: 0;
+  }
+}
+
+@keyframes timelineNode {
+  from {
+    top: 0%;
+    opacity: 0;
+  }
+  16%,
+  78% {
+    opacity: 1;
+  }
+  to {
+    top: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes closingSweep {
+  from {
+    transform: translateX(-46%);
+    opacity: 0;
+  }
+  44% {
+    opacity: 0.72;
+  }
+  to {
+    transform: translateX(72%);
+    opacity: 0.18;
+  }
 }
 
 @keyframes reportScan {
@@ -1580,10 +2627,13 @@ watch(
 
 @keyframes danmakuFloat {
   from {
-    transform: translateX(0);
+    transform: translate3d(100%, 0, 0) scale(0.985);
+  }
+  50% {
+    transform: translate3d(calc(-50vw + 50%), -5px, 0) scale(1);
   }
   to {
-    transform: translateX(calc(-100vw - 100% - 160px));
+    transform: translate3d(calc(-100vw - 160px), 3px, 0) scale(0.99);
   }
 }
 
@@ -1602,7 +2652,10 @@ watch(
 
 @media (prefers-reduced-motion: reduce) {
   [data-reveal],
-  [data-reveal="slide-right"] {
+  [data-reveal="slide-right"],
+  [data-reveal="slide-left"],
+  [data-reveal="rise"],
+  [data-reveal="spotlight"] {
     opacity: 1 !important;
     transform: none !important;
     filter: none !important;
@@ -1613,14 +2666,29 @@ watch(
     animation: none;
   }
 
+  .night-report::before,
+  .night-hero::before,
+  .night-hero.is-visible h2,
+  .night-hero.is-visible > p:not(.night-kicker),
+  .night-metric.is-visible::after,
+  .night-metric.is-visible strong,
+  .night-track::before,
+  .night-track::after,
+  .night-closing.is-visible::before {
+    animation: none !important;
+  }
+
   .night-danmaku {
     animation: none;
-    transform: translateX(0);
+    display: none;
   }
 }
 
 :global(html[data-motion="off"]) [data-reveal],
-:global(html[data-motion="off"]) [data-reveal="slide-right"] {
+:global(html[data-motion="off"]) [data-reveal="slide-right"],
+:global(html[data-motion="off"]) [data-reveal="slide-left"],
+:global(html[data-motion="off"]) [data-reveal="rise"],
+:global(html[data-motion="off"]) [data-reveal="spotlight"] {
   opacity: 1 !important;
   transform: none !important;
   filter: none !important;
@@ -1629,7 +2697,23 @@ watch(
 
 :global(html[data-motion="off"]) .night-danmaku {
   animation: none !important;
-  transform: translateX(0) !important;
+  display: none !important;
+}
+
+:global(html[data-motion="off"]) .night-report::before,
+:global(html[data-motion="off"]) .night-hero::before,
+:global(html[data-motion="off"]) .night-hero.is-visible h2,
+:global(html[data-motion="off"]) .night-hero.is-visible > p:not(.night-kicker),
+:global(html[data-motion="off"]) .night-metric.is-visible::after,
+:global(html[data-motion="off"]) .night-metric.is-visible strong,
+:global(html[data-motion="off"]) .night-track::before,
+:global(html[data-motion="off"]) .night-track::after,
+:global(html[data-motion="off"]) .night-closing.is-visible::before {
+  animation: none !important;
+}
+
+:global(html[data-motion="off"]) .night-diary-cover {
+  transition: none !important;
 }
 
 @media (max-width: 1080px) {
@@ -1637,11 +2721,8 @@ watch(
     grid-template-columns: 1fr;
   }
 
-  .night-diary-popover .night-diary-groups {
-    grid-auto-flow: row;
-    grid-auto-columns: initial;
-    overflow-x: visible;
-    padding-bottom: 0;
+  .night-diary {
+    width: min(760px, calc(100vw - 36px));
   }
 }
 
@@ -1666,6 +2747,13 @@ watch(
 
   .night-track {
     left: 12px;
+    top: 92px;
+  }
+
+  .night-story-head {
+    width: auto;
+    justify-self: stretch;
+    margin-left: 28px;
   }
 
   .night-story-card,
@@ -1705,6 +2793,41 @@ watch(
   .night-diary {
     width: 100%;
     max-height: calc(100vh - 20px);
+    padding: 14px;
+  }
+
+  .night-diary-tools {
+    grid-template-columns: 1fr;
+  }
+
+  .night-cover-grid {
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    gap: 10px;
+  }
+
+  .night-diary-cover {
+    min-height: 210px;
+    padding: 14px;
+    border-radius: 16px;
+  }
+
+  .night-diary-cover .cover-date {
+    font-size: 24px;
+  }
+
+  .night-diary-cover strong {
+    font-size: 16px;
+  }
+
+  .night-chapter-rail {
+    position: relative;
+    top: auto;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .night-chapter-rail button {
+    min-height: 54px;
+    padding-right: 8px;
   }
 
   .night-actions > *,

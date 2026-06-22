@@ -13,8 +13,8 @@
         <option value="manual_sgp">其它大区 · 手动填写 PUUID</option>
       </select>
 
-      <label>显示名称（可选）</label>
-      <input v-model="form.display_name" placeholder="例如：老王；留空则用默认规则" />
+      <label>归属人（可选）</label>
+      <input v-model="form.display_name" placeholder="例如：拽爷；同名账号会合并为同一个人" />
 
       <template v-if="form.mode === 'lcu'">
         <label>游戏内昵称（与当前大区一致）</label>
@@ -72,29 +72,50 @@
         <thead>
           <tr>
             <th>ID</th>
-            <th>显示名</th>
+            <th>归属人</th>
             <th>游戏名</th>
             <th>SGP 区服</th>
             <th>PUUID</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="u in users" :key="u.id">
             <td>{{ u.id }}</td>
-            <td>{{ u.display_name }}</td>
+            <td>
+              <input
+                v-if="editingUserId === Number(u.id)"
+                v-model="editingDisplayName"
+                class="inline-edit-input"
+                maxlength="80"
+                @keyup.enter="saveDisplayName(u)"
+                @keyup.esc="cancelEdit"
+              />
+              <span v-else>{{ u.person_name || u.display_name }}</span>
+            </td>
             <td>{{ u.game_name || u.summoner_name }} {{ u.tag_line ? '#' + u.tag_line : '' }}</td>
             <td class="muted">{{ u.sgp_server_id || '—' }}</td>
             <td class="muted puuid-cell">{{ u.puuid || '—' }}</td>
+            <td>
+              <div class="table-actions">
+                <template v-if="editingUserId === Number(u.id)">
+                  <button type="button" :disabled="editLoading" @click="saveDisplayName(u)">保存</button>
+                  <button type="button" class="ghost" :disabled="editLoading" @click="cancelEdit">取消</button>
+                </template>
+                <button v-else type="button" class="ghost" @click="startEdit(u)">修改归属人</button>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>
+      <p v-if="editMsg" class="muted">{{ editMsg }}</p>
     </div>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, computed } from 'vue'
-import { listUsers, createUser, getTencentServers } from '../api/http'
+import { listUsers, createUser, getTencentServers, updateUser } from '../api/http'
 
 const users = ref([])
 const form = ref({
@@ -111,6 +132,10 @@ const form = ref({
 })
 const submitLoading = ref(false)
 const submitMsg = ref('')
+const editLoading = ref(false)
+const editMsg = ref('')
+const editingUserId = ref(0)
+const editingDisplayName = ref('')
 const tencentServers = ref([])
 const metaLoaded = ref(false)
 
@@ -226,8 +251,53 @@ async function submitAdd() {
   }
 }
 
+function startEdit(user) {
+  editMsg.value = ''
+  editingUserId.value = Number(user?.id || 0)
+  editingDisplayName.value = user?.person_name || user?.display_name || ''
+}
+
+function cancelEdit() {
+  editingUserId.value = 0
+  editingDisplayName.value = ''
+}
+
+async function saveDisplayName(user) {
+  const userId = Number(user?.id || editingUserId.value || 0)
+  const displayName = editingDisplayName.value.trim()
+  editMsg.value = ''
+  if (!userId || !displayName) {
+    editMsg.value = '请填写归属人'
+    return
+  }
+  editLoading.value = true
+  try {
+    const res = await updateUser(userId, { display_name: displayName })
+    if (!res.ok) throw new Error(res.error || '保存失败')
+    editMsg.value = '归属人已更新；同名账号会合并统计'
+    cancelEdit()
+    await refresh()
+  } catch (e) {
+    editMsg.value = String(e.message || e)
+  } finally {
+    editLoading.value = false
+  }
+}
+
 onMounted(() => {
   refresh()
   loadMeta()
 })
 </script>
+
+<style scoped>
+.inline-edit-input {
+  min-width: 140px;
+}
+
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>

@@ -134,7 +134,6 @@
 
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
-import * as echarts from 'echarts'
 import {
   getOverview,
   MODE_OPTIONS,
@@ -152,6 +151,7 @@ const fun = ref({})
 const err = ref('')
 const chartEl = ref(null)
 let chart
+let echartsModule
 const { refreshReveal } = useScrollReveal()
 
 const topDeaths = computed(() => (fun.value.most_deaths_avg || []).slice(0, 5))
@@ -222,7 +222,7 @@ async function load() {
     const d = res.data || {}
     overview.value = d
     fun.value = d.fun || {}
-    renderChart(d.winrate_series || [])
+    renderChart(d.winrate_series || []).catch(() => {})
   } catch (e) {
     err.value = String(e.message || e)
   } finally {
@@ -230,7 +230,15 @@ async function load() {
   }
 }
 
-function renderChart(series) {
+async function loadEcharts() {
+  if (!echartsModule) {
+    echartsModule = await import('echarts')
+  }
+  return echartsModule
+}
+
+async function renderChart(series) {
+  const echarts = await loadEcharts()
   if (!chart && chartEl.value) {
     chart = echarts.init(chartEl.value)
   }

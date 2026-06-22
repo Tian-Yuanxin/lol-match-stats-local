@@ -61,6 +61,7 @@ from db import (
     list_users,
     query_battles_page,
     query_battles_rich_page,
+    update_user_display_name,
 )
 from lcu_client import LcuClient, read_lcu_connection_info
 from match_history_sync import (
@@ -116,6 +117,19 @@ CORS(app)
 
 
 def _request_actor(payload: dict[str, Any] | None = None) -> str:
+    raw_user_id = (request.headers.get("X-Lol-Stats-User-Id") or "").strip()
+    if raw_user_id:
+        try:
+            user_id = int(raw_user_id)
+            if user_id > 0:
+                with get_conn(DB_PATH) as conn:
+                    user = get_user(conn, user_id)
+                name = " ".join(str((user or {}).get("display_name") or "").split()).strip()
+                if name:
+                    return name[:80]
+        except Exception as e:
+            logger.warning("resolve actor user id failed: %s", e)
+
     raw = (
         request.headers.get("X-Lol-Stats-User")
         or request.headers.get("X-User-Name")
@@ -174,7 +188,7 @@ def _try_activity_log(
 @app.after_request
 def _auto_log_mutating_api(response):
     if (
-        request.method in {"POST", "PUT", "DELETE"}
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
         and request.path.startswith("/api/")
         and request.path != "/api/activity/log"
     ):
@@ -558,6 +572,19 @@ def api_one_user(user_id: int):
         u = get_user(conn, user_id)
     if not u:
         return fail("用户不存在", code="not_found", status=404)
+    return ok(u)
+
+
+@app.patch("/api/users/<int:user_id>")
+def api_update_user(user_id: int):
+    payload = request.get_json(silent=True) or {}
+    display_name = (payload.get("display_name") or "").strip()
+    if not display_name:
+        return fail("missing display_name", code="validation")
+    with get_conn(DB_PATH) as conn:
+        u = update_user_display_name(conn, user_id, display_name)
+    if not u:
+        return fail("user not found", code="not_found", status=404)
     return ok(u)
 
 
@@ -1257,6 +1284,34 @@ def api_user_trends(user_id: int):
         mode_bucket=_mode_query_param(),
         window=window,
         include_ephemeral=_include_ephemeral_query(),
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/users/<int:user_id>/activity")
+def api_user_activity(user_id: int):
+    recent_days = int(request.args.get("recent_days") or 7)
+    data = analysis.personal_activity(
+        DB_PATH,
+        user_id,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        recent_days=recent_days,
+        **_time_filter_kwargs(),
+    )
+    return ok(data)
+
+
+@app.get("/api/users/<int:user_id>/recent-matches")
+def api_user_recent_matches(user_id: int):
+    limit = int(request.args.get("limit") or 40)
+    data = analysis.personal_recent_matches(
+        DB_PATH,
+        user_id,
+        mode_bucket=_mode_query_param(),
+        include_ephemeral=_include_ephemeral_query(),
+        limit=limit,
         **_time_filter_kwargs(),
     )
     return ok(data)
@@ -2050,10 +2105,24 @@ NIGHT_REPORT_SYSTEM_PROMPT = """
     { "player": "玩家名", "title": "小标题", "body": "一段描述", "stat": "可选数据" }
   ],
   "closing": { "title": "收尾标题", "body": "收尾文案" },
-  "empty_state": { "title": "无数据标题", "body": "无数据说明" }
+  "empty_state": { "title": "无数据标题", "body": "无数据说明" },
+  "evidence": [
+    {
+      "anchor_key": "hero|timeline:0|award:0|spotlight:0|closing",
+      "label": "例如 KDA / 伤害 / 战绩 / 排行",
+      "value": "可展示的数字或简短结论",
+      "detail": "这个吐槽或结论来自哪些局、工具或统计",
+      "source": "stats_battles_rich 或其它工具名"
+    }
+  ]
 }
 
-数组数量建议：summary_metrics 3-5 个，timeline 3-8 个，awards 3-6 个，player_spotlights 2-5 个。
+evidence 用于前端显示“数据依据”：
+- 每个 timeline / award / player_spotlight 尽量至少有 1 条对应的 evidence。
+- anchor_key 必须对应前端段落：hero、timeline:0、award:0、spotlight:0、closing。
+- evidence 只能描述工具查到的事实，不要为了梗而编数据。
+
+数组数量建议：summary_metrics 3-5 个，timeline 3-8 个，awards 3-6 个，player_spotlights 2-5 个，evidence 4-12 个。
 """.strip()
 
 
@@ -2083,6 +2152,26 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _normalize_evidence(value: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _as_list(value):
+        if not isinstance(item, dict):
+            continue
+        anchor_key = str(item.get("anchor_key") or "").strip()
+        if not anchor_key:
+            continue
+        out.append(
+            {
+                "anchor_key": anchor_key[:80],
+                "label": str(item.get("label") or item.get("title") or "数据依据").strip()[:80],
+                "value": str(item.get("value") or item.get("fact") or "").strip()[:160],
+                "detail": str(item.get("detail") or item.get("body") or item.get("note") or "").strip()[:500],
+                "source": str(item.get("source") or "").strip()[:80],
+            }
+        )
+    return out[:16]
+
+
 def _normalize_night_report(data: dict[str, Any]) -> dict[str, Any]:
     if int(data.get("schema_version") or 0) != 1:
         raise ValueError("night report schema_version must be 1")
@@ -2095,6 +2184,7 @@ def _normalize_night_report(data: dict[str, Any]) -> dict[str, Any]:
         "player_spotlights": _as_list(data.get("player_spotlights")),
         "closing": _as_dict(data.get("closing")),
         "empty_state": _as_dict(data.get("empty_state")),
+        "evidence": _normalize_evidence(data.get("evidence")),
     }
 
 
